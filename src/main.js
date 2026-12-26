@@ -1,0 +1,850 @@
+import * as THREE from "three";
+import { freshState, applyAction, settleLoop, supportsGate, gateReady, titleFor, KEY_NPCS } from "./memory.js";
+
+/* ============ 存檔 ============ */
+const SAVE_KEY = "one-minute-kingdom-v1";
+let state;
+try { state = JSON.parse(localStorage.getItem(SAVE_KEY)) || freshState(); }
+catch { state = freshState(); }
+if (!state.npcs || !state.npcs.roland) state = freshState();
+const save = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch {} };
+
+/* ============ NPC 資料 ============ */
+const NPC_DEFS = [
+  { id:"roland", name:"羅蘭", role:"守衛長", color:0x3f5a8a, hat:"helm", home:[0,-17], wander:2.2,
+    helpLabel:"幫他巡邏城門", lieLabel:"謊稱城外有援軍" },
+  { id:"ada", name:"艾達", role:"長老", color:0x7a4a6e, hat:"bun", home:[-11,-6], wander:1.6,
+    helpLabel:"扶她走一段路", lieLabel:"謊稱你見過她的兒子" },
+  { id:"barto", name:"巴托", role:"商人", color:0x9a6a2a, hat:"cap", home:[11,-4], wander:1.8,
+    helpLabel:"幫他搬貨箱", lieLabel:"謊稱明天金價會漲" },
+  { id:"cole", name:"柯爾", role:"鐘樓匠", color:0x4a6e5a, hat:"hood", home:[-13,6], wander:1.4,
+    helpLabel:"幫他檢查鐘繩", lieLabel:"謊稱鐘聲已經停了" },
+  { id:"mira", name:"米拉", role:"花店女孩", color:0xc25a7a, hat:"flower", home:[12,7], wander:2.0,
+    helpLabel:"幫她澆花", lieLabel:"謊稱有人暗戀她" },
+  { id:"tom", name:"湯姆", role:"街頭少年", color:0x5a8a3f, hat:"cap", home:[3,11], wander:4.5,
+    helpLabel:"陪他跑一圈廣場", lieLabel:"謊稱噴泉裡有寶藏" },
+];
+const defOf = id => NPC_DEFS.find(d => d.id === id);
+
+/* ============ 台詞（依記憶分層） ============ */
+function greeting(id) {
+  const m = state.npcs[id], f = m.flags;
+  if (f.caughtLie) return {
+    roland:"「站住。你的謊話已經傳到我耳裡了。這個王國雖小，耳朵可不少。」",
+    ada:"「孩子……我聽說了。你為什麼要騙我呢？」",
+    barto:"「哈！金價？你的信用比金價跌得還快。」",
+    cole:"「你說鐘聲停了——可它還在響。你騙我。」",
+    mira:"「你騙我……大家都聽說了。我不想跟你說話。」",
+    tom:"「嘿嘿，你的謊被拆穿啦，全廣場都知道了！」",
+  }[id];
+  if (f.brokePromise && m.trust < 2) return {
+    roland:"「你答應過的事呢？守衛最恨不守約的人。」",
+    ada:"「你上次說好的事，後來就沒有下文了……」",
+    barto:"「欠我的承諾還沒還，帳本上記著呢。」",
+    cole:"「你說會來的。你沒來。鐘響的時候我一個人。」",
+    mira:"「你答應我的事……你忘了，對不對？」",
+    tom:"「你放我鴿子！我都跟別人說了喔。」",
+  }[id];
+  if (supportsGate(state, id) && KEY_NPCS.includes(id)) return {
+    roland:"「我相信你。只要其他三人也點頭，我就親手推開這扇門。」",
+    ada:"「我願意跟你一起打開那扇門。去說服其他人吧，孩子。」",
+    barto:"「成交。我站在你這邊——這可是我這輩子最大的投資。」",
+    cole:"「如果是你……好。我願意讓鐘聲停下來。去找其他人。」",
+  }[id];
+  if (!f.met) return {
+    roland:"「陌生人？這個王國很久沒有新面孔了。城門在那邊，但它不會為任何人打開——除非我們四個都同意。」",
+    ada:"「哎呀，新面孔……你有沒有覺得，今天好像過了很多次？」",
+    barto:"「歡迎歡迎！巴托的攤子什麼都賣——除了出城的路，那個得四個人點頭才行。」",
+    cole:"「噓……你聽見了嗎？鐘聲。每分鐘一次，每分鐘一次……」",
+    mira:"「你好！要買花嗎？……奇怪，我好像在哪裡見過你。」",
+    tom:"「哇，新來的！我叫湯姆，廣場上沒有我不知道的事！」",
+  }[id];
+  if (m.fear >= 2) return {
+    roland:"「……你又來了。別靠近城門。」", ada:"「別、別過來……」",
+    barto:"「你、你要什麼？我這裡沒什麼值錢的……」", cole:"「不要嚇我，求你了……」",
+    mira:"「嗚……不要過來……」", tom:"「你別過來！我會喊人的！」",
+  }[id];
+  if (m.trust >= 2) return {
+    roland:"「是你。說吧，今天這一分鐘你打算做什麼？」",
+    ada:"「孩子，你來了。坐一會兒吧，雖然時間不多。」",
+    barto:"「老朋友！今天想談什麼生意？」",
+    cole:"「是你……你在的時候，鐘聲好像沒那麼可怕。」",
+    mira:"「是你！我一直記得你對我好。」",
+    tom:"「大哥/大姐！今天有什麼新鮮事？」",
+  }[id];
+  return {
+    roland:"「又是你。……我總覺得我們見過很多次了。」",
+    ada:"「你來了。我記得你，雖然說不上為什麼。」",
+    barto:"「又是你。帳本上你的名字出現好幾次了。」",
+    cole:"「你……你也記得上一分鐘，對不對？」",
+    mira:"「啊，是你。我們是不是見過？」",
+    tom:"「嘿，又見面了！你每次都從同一個地方出現耶。」",
+  }[id];
+}
+function memoryLine(id) {
+  const m = state.npcs[id], bits = [];
+  if (m.meetings > 0) bits.push(`見過你 ${m.meetings} 次`);
+  if (m.flags.gotGift) bits.push("記得你的禮物");
+  if (m.flags.helped) bits.push("欠你人情");
+  if (m.flags.keptPromise) bits.push("記得你守約");
+  if (m.flags.brokePromise) bits.push("記得你失約");
+  if (m.flags.caughtLie) bits.push("知道你說過謊");
+  if (m.flags.scared) bits.push("怕你");
+  if (KEY_NPCS.includes(id)) bits.push(supportsGate(state, id) ? "願意開門" : "尚未同意開門");
+  return bits.length ? "他的記憶：" + bits.join(" · ") : "他還不認識你";
+}
+
+/* ============ Three.js 場景 ============ */
+const container = document.getElementById("game");
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf2b879);
+scene.fog = new THREE.Fog(0xf2b879, 42, 95);
+
+const camera = new THREE.PerspectiveCamera(52, innerWidth/innerHeight, 0.1, 220);
+
+const hemi = new THREE.HemisphereLight(0xffe3b3, 0x5a4a6e, 0.85);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xffd9a0, 2.1);
+sun.position.set(-26, 34, 14);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -34; sun.shadow.camera.right = 34;
+sun.shadow.camera.top = 34; sun.shadow.camera.bottom = -34;
+sun.shadow.bias = -0.0004;
+scene.add(sun);
+
+const M = (c, r=0.85) => new THREE.MeshStandardMaterial({ color:c, roughness:r, metalness:0.02 });
+function box(w,h,d,c,x=0,y=0,z=0,ry=0){
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), M(c));
+  m.position.set(x,y,z); m.rotation.y = ry; m.castShadow = true; m.receiveShadow = true;
+  scene.add(m); return m;
+}
+function cyl(rt,rb,h,c,x=0,y=0,z=0,seg=14){
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt,rb,h,seg), M(c));
+  m.position.set(x,y,z); m.castShadow = true; m.receiveShadow = true;
+  scene.add(m); return m;
+}
+
+/* 地面與廣場 */
+const ground = new THREE.Mesh(new THREE.CircleGeometry(60, 48), M(0x7d9a52, 1));
+ground.rotation.x = -Math.PI/2; ground.receiveShadow = true; scene.add(ground);
+const plaza = new THREE.Mesh(new THREE.CircleGeometry(21, 48), M(0xb8a88e, 0.95));
+plaza.rotation.x = -Math.PI/2; plaza.position.y = 0.02; plaza.receiveShadow = true; scene.add(plaza);
+const ring = new THREE.Mesh(new THREE.RingGeometry(20.4, 21, 48), M(0x9a7a4a, 0.9));
+ring.rotation.x = -Math.PI/2; ring.position.y = 0.035; ring.receiveShadow = true; scene.add(ring);
+const path = box(5, 0.04, 14, 0xc4b294, 0, 0.03, -16); path.castShadow = false;
+
+/* 噴泉 */
+cyl(3.1, 3.4, 0.8, 0x9a9186, 0, 0.4, 0, 24);
+const water = new THREE.Mesh(new THREE.CircleGeometry(2.85, 32),
+  new THREE.MeshStandardMaterial({ color:0x3f8ab5, roughness:0.15, metalness:0.1, transparent:true, opacity:0.88 }));
+water.rotation.x = -Math.PI/2; water.position.y = 0.83; scene.add(water);
+cyl(0.32, 0.5, 1.7, 0x9a9186, 0, 1.2, 0);
+cyl(1.05, 0.7, 0.35, 0xa89c8c, 0, 2.1, 0, 20);
+const orb = new THREE.Mesh(new THREE.SphereGeometry(0.42, 20, 16),
+  new THREE.MeshStandardMaterial({ color:0xf6d67c, emissive:0xcc942e, emissiveIntensity:0.9, roughness:0.3 }));
+orb.position.y = 2.62; orb.scale.setScalar(0.72); orb.castShadow = true; scene.add(orb);
+
+/* 噴泉水粒子 */
+const DROP_N = 260, dropPos = new Float32Array(DROP_N*3), dropVel = [];
+for (let i=0;i<DROP_N;i++){ dropPos.set([0,2.9,0], i*3); dropVel.push(new THREE.Vector3()); }
+const dropGeo = new THREE.BufferGeometry();
+dropGeo.setAttribute("position", new THREE.BufferAttribute(dropPos, 3));
+const drops = new THREE.Points(dropGeo, new THREE.PointsMaterial({
+  color:0xbfe6ff, size:0.09, transparent:true, opacity:0.85 }));
+scene.add(drops);
+function resetDrop(i){
+  const a = Math.random()*Math.PI*2, sp = 0.7 + Math.random()*1.1;
+  dropPos.set([0, 2.95, 0], i*3);
+  dropVel[i].set(Math.cos(a)*sp, 2.4 + Math.random()*1.2, Math.sin(a)*sp);
+}
+for (let i=0;i<DROP_N;i++){ resetDrop(i); dropPos[i*3+1] = 0.8 + Math.random()*2.2; }
+
+/* 房屋 */
+function house(x, z, ry, wall=0xf0dfc0, roof=0xb5533c, s=1){
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(5*s, 3.6*s, 4.4*s), M(wall));
+  body.position.y = 1.8*s; body.castShadow = body.receiveShadow = true; g.add(body);
+  const roofM = new THREE.Mesh(new THREE.ConeGeometry(4.1*s, 2.2*s, 4), M(roof));
+  roofM.position.y = 4.7*s; roofM.rotation.y = Math.PI/4; roofM.castShadow = true; g.add(roofM);
+  const door = new THREE.Mesh(new THREE.BoxGeometry(0.95*s, 1.9*s, 0.12), M(0x6e4a2a));
+  door.position.set(0, 0.95*s, 2.26*s); g.add(door);
+  for (const sx of [-1.5, 1.5]) {
+    const win = new THREE.Mesh(new THREE.BoxGeometry(0.85*s, 0.95*s, 0.1),
+      new THREE.MeshStandardMaterial({ color:0xffca7a, emissive:0xdd942e, emissiveIntensity:0.55 }));
+    win.position.set(sx*s, 2.1*s, 2.26*s); g.add(win);
+  }
+  g.position.set(x, 0, z); g.rotation.y = ry; scene.add(g);
+  return g;
+}
+house(-17,-10, 0.5); house(17,-11,-0.5, 0xe8d3ae, 0x9a4a3a); house(-19,3, 1.1, 0xf2e4c4, 0xa85a3a);
+house(19,4,-1.1); house(-14,15, 2.6, 0xe4d0a8); house(15,15,-2.6, 0xf0dfc0, 0x8a5a6e);
+house(-24,-20, 0.4, 0xe8d3ae, 0xb5533c, 1.25); house(24,-20,-0.4, 0xf2e4c4, 0x9a4a3a, 1.25);
+
+/* 鐘樓 */
+(function clockTower(){
+  const g = new THREE.Group();
+  const tower = new THREE.Mesh(new THREE.BoxGeometry(4.4, 15, 4.4), M(0xdcc9a4));
+  tower.position.y = 7.5; tower.castShadow = tower.receiveShadow = true; g.add(tower);
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(3.9, 4.2, 4), M(0x4a5a7a));
+  roof.position.y = 17.1; roof.rotation.y = Math.PI/4; roof.castShadow = true; g.add(roof);
+  const face = new THREE.Mesh(new THREE.CircleGeometry(1.65, 32),
+    new THREE.MeshStandardMaterial({ color:0xfff3d0, emissive:0xffe9b0, emissiveIntensity:0.35 }));
+  face.position.set(0, 12.6, 2.24); g.add(face);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(1.65, 0.13, 10, 40), M(0xc49a2e, 0.4));
+  rim.position.copy(face.position); g.add(rim);
+  window.__clockHands = [];
+  for (const [len, w] of [[1.15, 0.13], [0.8, 0.17]]) {
+    const pivot = new THREE.Group(); pivot.position.set(0, 12.6, 2.3);
+    const hand = new THREE.Mesh(new THREE.BoxGeometry(w, len, 0.05), M(0x2a2038));
+    hand.position.y = len/2 - 0.12; pivot.add(hand); g.add(pivot);
+    window.__clockHands.push(pivot);
+  }
+  g.position.set(-16, 0, -19); g.rotation.y = 0.35; scene.add(g);
+})();
+
+/* 城牆與城門（北） */
+box(15, 7, 2.2, 0xa89a86, -10.5, 3.5, -22);
+box(15, 7, 2.2, 0xa89a86, 10.5, 3.5, -22);
+box(6.6, 2.2, 2.2, 0xa89a86, 0, 5.9, -22);
+for (const sx of [-17.5,-13.5,-9.5,-5.5, 5.5, 9.5, 13.5, 17.5])
+  box(1.4, 1.3, 2.3, 0x9a8a76, sx, 7.6, -22);
+for (const sx of [-4.1, 4.1]) {
+  cyl(1.5, 1.7, 8.6, 0xb5a48c, sx, 4.3, -22, 16);
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(2.0, 2.6, 16), M(0x4a5a7a));
+  cone.position.set(sx, 9.9, -22); cone.castShadow = true; scene.add(cone);
+}
+const gateGroup = new THREE.Group(); scene.add(gateGroup);
+const gateMat = new THREE.MeshStandardMaterial({ color:0x5a4028, roughness:0.7,
+  emissive:0xcc942e, emissiveIntensity:0.06 });
+const gateL = new THREE.Mesh(new THREE.BoxGeometry(2.9, 4.8, 0.35), gateMat);
+gateL.position.set(-1.48, 2.4, -22); gateL.castShadow = true;
+const gateR = gateL.clone(); gateR.position.x = 1.48;
+gateGroup.add(gateL, gateR);
+for (const gx of [-1.48, 1.48]) for (const gy of [1.1, 2.4, 3.7]) {
+  const band = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.28, 0.42), M(0x3a3f4a, 0.45));
+  band.position.set(gx, gy, -22); gateGroup.add(band);
+}
+const gateGlow = new THREE.PointLight(0xffca7a, 0, 18); gateGlow.position.set(0, 3, -20); scene.add(gateGlow);
+
+/* 廣場石圈與旗幟 */
+for (const [rIn, rOut, c] of [[6.2,6.55,0xa08a68],[11.8,12.15,0xa08a68],[16.8,17.15,0x9a8262]]) {
+  const rr = new THREE.Mesh(new THREE.RingGeometry(rIn, rOut, 56), M(c, 0.95));
+  rr.rotation.x = -Math.PI/2; rr.position.y = 0.04; rr.receiveShadow = true; scene.add(rr);
+}
+for (const sx of [-5.6, 5.6]) {
+  const banner = box(1.15, 3.4, 0.08, 0x7a2a3a, sx, 4.6, -20.75);
+  banner.castShadow = false;
+  box(1.15, 0.5, 0.09, 0xf6d67c, sx, 6.05, -20.75).castShadow = false;
+}
+for (let i=0;i<70;i++){
+  const a = Math.random()*Math.PI*2, r = 21.6 + Math.random()*5;
+  const fl = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6),
+    M([0xff9db0,0xf6d67c,0xffffff,0xc49af2][i%4], 0.7));
+  fl.position.set(Math.cos(a)*r, 0.14, Math.sin(a)*r); scene.add(fl);
+}
+/* 攤位 / 樹 / 燈 */
+function stall(x, z, ry, c){
+  const g = new THREE.Group();
+  const counter = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.05, 1.6), M(0x8a643c));
+  counter.position.y = 0.55; counter.castShadow = counter.receiveShadow = true; g.add(counter);
+  for (const [px,pz] of [[-1.6,-0.7],[1.6,-0.7],[-1.6,0.7],[1.6,0.7]]) {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06,0.06,2.5), M(0x6e4a2a));
+    pole.position.set(px, 1.25, pz); pole.castShadow = true; g.add(pole);
+  }
+  const canopy = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.12, 2.2), M(c));
+  canopy.position.y = 2.55; canopy.rotation.z = 0.06; canopy.castShadow = true; g.add(canopy);
+  for (let i=0;i<5;i++){
+    const goods = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8),
+      M([0xd94a4a,0xf2a03c,0x7ab54a,0xc25a7a,0xf6d67c][i]));
+    goods.position.set(-1.3 + i*0.65, 1.28, (i%2? 0.3 : -0.3)); goods.castShadow = true; g.add(goods);
+  }
+  g.position.set(x,0,z); g.rotation.y = ry; scene.add(g);
+}
+stall(12.5, -5.5, -0.9, 0xc47a2a);       // 巴托攤位
+stall(13.5, 8.5, -2.2, 0xc25a7a);        // 米拉花店
+function tree(x, z, s=1){
+  cyl(0.22*s, 0.34*s, 1.9*s, 0x6e4a2a, x, 0.95*s, z);
+  for (const [ox,oy,oz,r] of [[0,3.1,0,1.55],[-0.9,2.4,0.3,1.05],[0.9,2.5,-0.3,1.1]]) {
+    const leaf = new THREE.Mesh(new THREE.SphereGeometry(r*s, 14, 12), M(0x5d8a3f, 1));
+    leaf.position.set(x+ox*s, oy*s, z+oz*s); leaf.castShadow = true; scene.add(leaf);
+  }
+}
+tree(-8,-13); tree(8,-13.5,1.15); tree(-16,10,1.2); tree(17,12); tree(-7,16,0.9); tree(7.5,16.5,1.05);
+const lampLights = [];
+function lamp(x, z){
+  cyl(0.07, 0.09, 3.1, 0x333a44, x, 1.55, z);
+  const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10),
+    new THREE.MeshStandardMaterial({ color:0xffd9a0, emissive:0xffb84d, emissiveIntensity:1.6 }));
+  bulb.position.set(x, 3.25, z); scene.add(bulb);
+  const pt = new THREE.PointLight(0xffc478, 5, 11, 1.8); pt.position.set(x, 3.3, z);
+  scene.add(pt); lampLights.push(pt);
+}
+lamp(-6,-8); lamp(6,-8); lamp(-6,8); lamp(6,8);
+
+/* 漂浮塵光 */
+const MOTE_N = 180, motePos = new Float32Array(MOTE_N*3);
+for (let i=0;i<MOTE_N;i++)
+  motePos.set([(Math.random()-0.5)*44, 0.4+Math.random()*5.5, (Math.random()-0.5)*44], i*3);
+const moteGeo = new THREE.BufferGeometry();
+moteGeo.setAttribute("position", new THREE.BufferAttribute(motePos, 3));
+scene.add(new THREE.Points(moteGeo, new THREE.PointsMaterial({
+  color:0xffe9b0, size:0.07, transparent:true, opacity:0.55 })));
+
+/* ============ 角色建模 ============ */
+function makePerson(color, hat){
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.36, 0.62, 6, 14), M(color, 0.8));
+  body.position.y = 0.85; body.castShadow = true; g.add(body);
+  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.07, 8, 20), M(0x4a3420));
+  belt.rotation.x = Math.PI/2; belt.position.y = 0.78; g.add(belt);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.31, 18, 14), M(0xf2c9a0, 0.65));
+  head.position.y = 1.68; head.castShadow = true; g.add(head);
+  for (const sx of [-0.11, 0.11]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 8), M(0x241c2e, 0.4));
+    eye.position.set(sx, 1.72, 0.28); g.add(eye);
+  }
+  const armL = new THREE.Group(), armR = new THREE.Group();
+  for (const [arm, sx] of [[armL,-0.46],[armR,0.46]]) {
+    const a = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.42, 4, 10), M(color, 0.8));
+    a.position.y = -0.32; a.castShadow = true; arm.add(a);
+    arm.position.set(sx, 1.28, 0); g.add(arm);
+  }
+  if (hat === "helm") {
+    const h = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.37, 0.42, 16), M(0x8a94a6, 0.35));
+    h.position.y = 1.95; h.castShadow = true; g.add(h);
+    const plume = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.34, 0.62), M(0xc23c3c));
+    plume.position.y = 2.28; g.add(plume);
+  } else if (hat === "bun") {
+    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.33, 16, 12), M(0xd8d3c8, 0.9));
+    hair.position.set(0, 1.78, -0.06); hair.scale.y = 0.82; g.add(hair);
+    const bun = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), M(0xd8d3c8, 0.9));
+    bun.position.set(0, 2.02, -0.2); g.add(bun);
+  } else if (hat === "cap") {
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.34, 16, 10, 0, Math.PI*2, 0, Math.PI/2.4), M(0x6e4a2a));
+    cap.position.y = 1.76; g.add(cap);
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.36, 0.05, 16), M(0x5a3c20));
+    brim.position.set(0, 1.84, 0.14); g.add(brim);
+  } else if (hat === "hood") {
+    const hood = new THREE.Mesh(new THREE.ConeGeometry(0.4, 0.62, 14), M(color, 0.9));
+    hood.position.set(0, 1.98, -0.05); hood.rotation.x = -0.18; hood.castShadow = true; g.add(hood);
+  } else if (hat === "hair") {
+    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.34, 16, 12), M(0x3a2a4a, 0.9));
+    hair.position.set(0, 1.78, -0.06); hair.scale.y = 0.85; g.add(hair);
+    const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.1, 8, 18), M(0xf2b84a, 0.8));
+    scarf.rotation.x = Math.PI/2; scarf.position.y = 1.42; g.add(scarf);
+  } else if (hat === "flower") {
+    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.34, 16, 12), M(0x7a4a2a, 0.9));
+    hair.position.set(0, 1.76, -0.07); hair.scale.y = 0.85; g.add(hair);
+    const fl = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), M(0xff9db0, 0.6));
+    fl.position.set(0.26, 1.95, 0.12); g.add(fl);
+  }
+  g.userData = { armL, armR, body, head };
+  return g;
+}
+
+/* 玩家 */
+const player = makePerson(0x2a7a8c, "hair");
+scene.add(player);
+const PLAYER_START = new THREE.Vector3(0, 0, 15);
+player.position.copy(PLAYER_START);
+
+/* NPC 實體 */
+const npcs = NPC_DEFS.map(def => {
+  const mesh = makePerson(def.color, def.hat);
+  mesh.position.set(def.home[0], 0, def.home[1]);
+  scene.add(mesh);
+  const tag = document.createElement("div");
+  tag.className = "nametag"; document.body.appendChild(tag);
+  return { def, mesh, tag, target:new THREE.Vector3(def.home[0],0,def.home[1]),
+           wait:Math.random()*2, phase:Math.random()*10, moving:false };
+});
+
+/* 拾取物：蘋果（噴泉邊）與花（花店前），每輪刷新、只能帶一件 */
+function makePickup(kind, x, z){
+  const g = new THREE.Group();
+  if (kind === "apple") {
+    const a = new THREE.Mesh(new THREE.SphereGeometry(0.26, 16, 12), M(0xd92e2e, 0.35));
+    a.castShadow = true; g.add(a);
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.03,0.03,0.24), M(0x5a3c20));
+    stem.position.y = 0.3; g.add(stem);
+    const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), M(0x5d8a3f));
+    leaf.position.set(0.14, 0.34, 0); leaf.scale.set(1, 0.35, 0.6); g.add(leaf);
+  } else {
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.03,0.03,0.55), M(0x4a7a3a));
+    stem.position.y = -0.1; g.add(stem);
+    for (let i=0;i<6;i++){
+      const petal = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), M(0xff9db0, 0.6));
+      const a = i/6*Math.PI*2;
+      petal.position.set(Math.cos(a)*0.17, 0.22, Math.sin(a)*0.17); petal.scale.y = 0.5; g.add(petal);
+    }
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), M(0xf6d67c, 0.6));
+    core.position.y = 0.24; g.add(core);
+  }
+  const glow = new THREE.PointLight(kind==="apple"?0xff8a7a:0xffb0c4, 2.2, 4.5, 1.8);
+  g.add(glow);
+  g.position.set(x, 0.75, z); scene.add(g);
+  return { kind, mesh:g, taken:false, home:new THREE.Vector3(x,0.75,z) };
+}
+const pickups = [ makePickup("apple", 3.6, 2.2), makePickup("flower", 10.6, 10.4) ];
+
+/* ============ 遊戲狀態 ============ */
+const LOOP_SECONDS = 60;
+let playing = false, dialogOpen = false, won = false;
+let timeLeft = LOOP_SECONDS, carrying = null; // "apple" | "flower"
+let warnedThisLoop = false, bellWarned = false;
+const doneThisLoop = new Set(); // `${npcId}:${action}` 防一輪內刷
+let nearNpc = null, nearGate = false;
+
+const $ = id => document.getElementById(id);
+const isTouch = matchMedia("(pointer: coarse)").matches;
+if (isTouch) document.body.classList.add("touch");
+
+function toast(msg, ms=2600){
+  const t = $("toast"); t.textContent = msg; t.style.display = "block";
+  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", ms);
+}
+function refreshHUD(){
+  $("timer").textContent = Math.ceil(timeLeft);
+  $("timer").classList.toggle("danger", timeLeft <= 10 && playing);
+  $("loopInfo").innerHTML = `第 <b>${state.loop}</b> 個一分鐘<br>${dialogOpen ? "對話中 · 時間暫停" : "所有人都記得你"}`;
+  const rows = KEY_NPCS.map(id => {
+    const d = defOf(id), yes = supportsGate(state, id);
+    return `<div><span class="key">${yes ? "✓" : "·"}</span><span class="${yes?"support-yes":"support-no"}">${d.name}（${d.role}）${yes ? " 願意開門" : ""}</span></div>`;
+  }).join("");
+  $("objective").innerHTML = `<div class="t">打開城門</div>${rows}` +
+    (gateReady(state) ? `<div style="color:#9fe8a9;margin-top:4px">四人同意了——去城門前！</div>` : "");
+  const carry = $("carry");
+  if (carrying) {
+    carry.style.display = "block";
+    carry.textContent = carrying === "apple" ? "攜帶中：一顆蘋果" : "攜帶中：一朵花";
+  } else carry.style.display = "none";
+  for (const n of npcs) {
+    const m = state.npcs[n.def.id];
+    const hearts = "♥".repeat(Math.max(0, Math.min(3, Math.round(m.trust/2))));
+    n.tag.innerHTML = `${n.def.name} <span class="role">${n.def.role}</span>` +
+      (hearts ? ` <span class="heart">${hearts}</span>` : "") +
+      (KEY_NPCS.includes(n.def.id) && supportsGate(state, n.def.id) ? ` <span style="color:#9fe8a9">✓</span>` : "");
+  }
+}
+
+/* ============ 輸入 ============ */
+const keys = {};
+addEventListener("keydown", e => {
+  keys[e.key.toLowerCase()] = true;
+  if ((e.key === "e" || e.key === "E" || e.key === "Enter") && playing && !dialogOpen) interact();
+  if (e.key === "Escape" && dialogOpen) closeDialog();
+});
+addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+
+let camYaw = 0, camPitch = 0.42, camDist = 11.5, dragging = false, lastPX = 0, lastPY = 0;
+renderer.domElement.addEventListener("pointerdown", e => { dragging = true; lastPX = e.clientX; lastPY = e.clientY; });
+addEventListener("pointerup", () => dragging = false);
+addEventListener("pointermove", e => {
+  if (!dragging) return;
+  camYaw -= (e.clientX - lastPX) * 0.005;
+  camPitch = THREE.MathUtils.clamp(camPitch + (e.clientY - lastPY) * 0.004, 0.12, 1.15);
+  lastPX = e.clientX; lastPY = e.clientY;
+});
+addEventListener("wheel", e => {
+  camDist = THREE.MathUtils.clamp(camDist + Math.sign(e.deltaY) * 1.2, 6, 18);
+}, { passive:true });
+
+/* 虛擬搖桿 */
+const joyVec = new THREE.Vector2();
+(function joystick(){
+  const joy = $("joy"), knob = $("joyKnob"); let active = null;
+  const setKnob = (dx, dy) => knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+  joy.addEventListener("pointerdown", e => { active = e.pointerId; joy.setPointerCapture(active); move(e); });
+  joy.addEventListener("pointermove", e => { if (e.pointerId === active) move(e); });
+  const end = e => { if (e.pointerId === active){ active = null; joyVec.set(0,0); setKnob(0,0); } };
+  joy.addEventListener("pointerup", end); joy.addEventListener("pointercancel", end);
+  function move(e){
+    const r = joy.getBoundingClientRect();
+    let dx = e.clientX - (r.left + r.width/2), dy = e.clientY - (r.top + r.height/2);
+    const len = Math.hypot(dx, dy), max = 40;
+    if (len > max){ dx *= max/len; dy *= max/len; }
+    joyVec.set(dx/max, dy/max); setKnob(dx, dy);
+  }
+  $("btnAct").addEventListener("click", () => { if (playing && !dialogOpen) interact(); });
+})();
+
+/* ============ 互動與對話 ============ */
+function interact(){
+  if (nearGate) {
+    if (gateReady(state)) return winGame();
+    const missing = KEY_NPCS.filter(id => !supportsGate(state, id)).map(id => defOf(id).name).join("、");
+    return toast(`城門紋絲不動。還需要說服：${missing}`, 3400);
+  }
+  if (nearNpc) openDialog(nearNpc);
+}
+
+let dialogNpc = null;
+function openDialog(npc){
+  dialogNpc = npc; dialogOpen = true;
+  const id = npc.def.id;
+  const firstWords = greeting(id);
+  if (!doneThisLoop.has(id + ":meet")) {
+    applyAction(state, id, "meet"); doneThisLoop.add(id + ":meet"); save();
+  }
+  $("dialog").style.display = "block";
+  renderDialog(firstWords);
+  refreshHUD();
+}
+function closeDialog(){
+  dialogOpen = false; dialogNpc = null;
+  $("dialog").style.display = "none"; refreshHUD();
+}
+function renderDialog(text){
+  const npc = dialogNpc, id = npc.def.id, m = state.npcs[id];
+  $("dlgName").textContent = `${npc.def.name} · ${npc.def.role}`;
+  $("dlgMemory").textContent = memoryLine(id);
+  $("dlgText").textContent = text;
+  const box = $("dlgChoices"); box.innerHTML = "";
+  const add = (label, fn, leave=false) => {
+    const b = document.createElement("button");
+    b.className = "choice" + (leave ? " leave" : ""); b.textContent = label;
+    b.onclick = fn; box.appendChild(b);
+  };
+  const once = (action, label, reply) => {
+    if (doneThisLoop.has(id + ":" + action)) return;
+    add(label, () => {
+      doneThisLoop.add(id + ":" + action);
+      const note = applyAction(state, id, action); save(); refreshHUD();
+      renderDialog(reply + (note ? `\n（${note}）` : ""));
+    });
+  };
+  once("chat", "聊聊", {
+    roland:"「城門需要我們四個都點頭。我、艾達、巴托、柯爾。少一個都不行。」",
+    ada:"「米拉那孩子常來看我。她說的話，我都聽得進去。」",
+    barto:"「湯姆那小子消息最靈通，他說的話我多少會信。」",
+    cole:"「鐘響之前如果有人提醒我，我就不會那麼慌了……」",
+    mira:"「艾達奶奶最疼我了，我跟她說什麼她都信。」",
+    tom:"「我什麼都知道！誰對誰好、誰騙了誰，我全會說出去！」",
+  }[id]);
+  once("help", npc.def.helpLabel, {
+    roland:"「……謝了。很少有人願意陪我走這一趟。」",
+    ada:"「好孩子。你的手很穩，心也穩。」",
+    barto:"「哈哈，力氣不小！這份人情我記在帳本上了。」",
+    cole:"「繩子還好……謝謝你陪我看。我一個人總是怕。」",
+    mira:"「謝謝你！花兒們也會記得你的。」",
+    tom:"「哈哈哈你跑得真快！下次再一起玩！」",
+  }[id]);
+  if (id === "cole" && !doneThisLoop.has("cole:warn"))
+    add("「鐘快響了，先摀住耳朵」", () => {
+      doneThisLoop.add("cole:warn"); warnedThisLoop = true;
+      const note = applyAction(state, "cole", "warn"); save(); refreshHUD();
+      renderDialog("「……謝謝。真的謝謝。每次鐘響我都覺得世界要碎了，但你記得提醒我。」" +
+        (note ? `\n（${note}）` : ""));
+    });
+  if (carrying) {
+    const itemName = carrying === "apple" ? "蘋果" : "花";
+    add(`送出${itemName}`, () => {
+      const wasPromised = m.flags.promised;
+      const note = applyAction(state, id, "gift");
+      carrying = null;
+      let reply = {
+        roland:"「給我的？……我收下了。守衛不輕易欠人情，但這份我記著。」",
+        ada:"「哎呀，給我的？好孩子，奶奶記在心裡了。」",
+        barto:"「哦？免費的？……好，這筆帳我記你好處。」",
+        cole:"「給、給我？很少有人送我東西……謝謝。」",
+        mira:"「哇！謝謝你！我會跟艾達奶奶說你有多好！」",
+        tom:"「給我的？！你最好了！我會到處說你的好話！」",
+      }[id];
+      if (wasPromised) {
+        const n2 = applyAction(state, id, "keepPromise");
+        reply += "\n你兌現了承諾。" + (n2 ? `（${n2}）` : "");
+      }
+      save(); refreshHUD();
+      renderDialog(reply + (note ? `\n（${note}）` : ""));
+    });
+  }
+  if (!m.flags.promised)
+    once("promise", "承諾這一分鐘內帶禮物來", "「真的嗎？那我等你。……可別讓我白等，我會記得的。」");
+  once("lie", npc.def.lieLabel, "他半信半疑地看著你……但點了點頭。\n（謊言會傳出去。下一分鐘，他可能就知道了。）");
+  once("scare", "嚇唬他", "他退後了一步，眼神裡多了恐懼。\n（他會記得。別人也會聽說。）");
+  add("離開", closeDialog, true);
+}
+
+/* ============ 循環重置 ============ */
+function resetLoop(){
+  const events = settleLoop(state); save();
+  timeLeft = LOOP_SECONDS; carrying = null; warnedThisLoop = false; bellWarned = false;
+  doneThisLoop.clear();
+  player.position.copy(PLAYER_START);
+  for (const n of npcs) {
+    n.mesh.position.set(n.def.home[0], 0, n.def.home[1]);
+    n.target.set(n.def.home[0], 0, n.def.home[1]); n.wait = Math.random()*2;
+  }
+  for (const p of pickups){ p.taken = false; p.mesh.visible = true; }
+  const fade = $("fade"); fade.style.opacity = "0.95";
+  setTimeout(() => fade.style.opacity = "0", 120);
+  const notes = events.map(e => {
+    const name = defOf(e.npc).name;
+    return { brokePromise:`${name}記得你失約了`, caughtLie:`${name}知道你說謊了`,
+             heardKind:`${name}聽說了你的好`, heardCruel:`${name}聽說了你的可怕` }[e.kind];
+  }).filter(Boolean);
+  toast(`鐘聲響起——第 ${state.loop} 個一分鐘開始` + (notes.length ? `。${notes.join("；")}` : ""), 4200);
+  refreshHUD();
+}
+
+function winGame(){
+  won = true; playing = false; state.won = true; save();
+  gateGlow.intensity = 60;
+  $("endingText").innerHTML =
+    `四個人一起推開了城門，黃昏的光湧進廣場。<br>` +
+    `你用了 <b>${state.loop}</b> 個一分鐘。<br>` +
+    `王國的人們會這樣記得你：<b style="color:#f6d67c;font-size:20px">${titleFor(state)}</b><br>` +
+    `<span style="font-size:13px;color:#c9b896">送禮 ${state.stats.gifts} · 幫忙 ${state.stats.helps} · 守約 ${state.stats.kept} · 失約 ${state.stats.broken} · 說謊 ${state.stats.lies} · 恐嚇 ${state.stats.scares}</span>`;
+  setTimeout(() => $("ending").style.display = "flex", 1400);
+}
+
+/* ============ 主迴圈 ============ */
+const clock = new THREE.Clock();
+const tmpV = new THREE.Vector3();
+let elapsed = 0;
+
+function animate(){
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  elapsed += dt;
+
+  /* 噴泉與塵光 */
+  for (let i=0;i<DROP_N;i++){
+    dropVel[i].y -= 6.5*dt;
+    dropPos[i*3] += dropVel[i].x*dt; dropPos[i*3+1] += dropVel[i].y*dt; dropPos[i*3+2] += dropVel[i].z*dt;
+    if (dropPos[i*3+1] < 0.75) resetDrop(i);
+  }
+  dropGeo.attributes.position.needsUpdate = true;
+  orb.position.y = 2.62 + Math.sin(elapsed*2)*0.06;
+  water.rotation.z = elapsed*0.05;
+
+  /* 鐘面指針跟著倒數走 */
+  const frac = 1 - timeLeft/LOOP_SECONDS;
+  if (window.__clockHands){
+    window.__clockHands[0].rotation.z = -frac*Math.PI*2;
+    window.__clockHands[1].rotation.z = -frac*Math.PI*2/12 - 2.1;
+  }
+
+  /* 城門光暈：越多人同意越亮 */
+  const supportCount = KEY_NPCS.filter(id => supportsGate(state, id)).length;
+  if (!won) gateGlow.intensity = supportCount * 4 + Math.sin(elapsed*2.4)*0.8;
+  gateMat.emissiveIntensity = 0.05 + supportCount*0.07;
+  if (won){
+    gateL.position.x = Math.max(-4.4, gateL.position.x - dt*1.1);
+    gateR.position.x = Math.min(4.4, gateR.position.x + dt*1.1);
+  }
+
+  /* 拾取物浮動 */
+  for (const p of pickups) if (!p.taken){
+    p.mesh.position.y = p.home.y + Math.sin(elapsed*2.6 + p.home.x)*0.12;
+    p.mesh.rotation.y = elapsed*1.6;
+  }
+
+  if (playing && !dialogOpen){
+    /* 計時 */
+    timeLeft -= dt;
+    if (timeLeft <= 10 && !bellWarned){
+      bellWarned = true;
+      toast(warnedThisLoop ? "鐘聲將至——柯爾摀住了耳朵" : "鐘樓預響了！柯爾在發抖……", 3000);
+    }
+    if (timeLeft <= 0) resetLoop();
+
+    /* 玩家移動（相對鏡頭） */
+    const input = new THREE.Vector2(
+      (keys["d"]||keys["arrowright"]?1:0) - (keys["a"]||keys["arrowleft"]?1:0) + joyVec.x,
+      (keys["s"]||keys["arrowdown"]?1:0) - (keys["w"]||keys["arrowup"]?1:0) + joyVec.y);
+    const speed = (keys["shift"] ? 8.2 : 5.2);
+    let moving = false;
+    if (input.lengthSq() > 0.01){
+      input.normalize();
+      const sin = Math.sin(camYaw), cos = Math.cos(camYaw);
+      const mx = input.x*cos + input.y*sin, mz = -input.x*sin + input.y*cos;
+      player.position.x += mx*speed*dt;
+      player.position.z += mz*speed*dt;
+      const targetYaw = Math.atan2(mx, mz);
+      let dy = targetYaw - player.rotation.y;
+      while (dy > Math.PI) dy -= Math.PI*2;
+      while (dy < -Math.PI) dy += Math.PI*2;
+      player.rotation.y += dy * Math.min(1, dt*12);
+      moving = true;
+    }
+    /* 邊界與噴泉碰撞 */
+    const pr = Math.hypot(player.position.x, player.position.z);
+    if (pr > 20.2){ player.position.x *= 20.2/pr; player.position.z *= 20.2/pr; }
+    player.position.z = Math.max(player.position.z, -20.4);
+    const fr = Math.hypot(player.position.x, player.position.z);
+    if (fr < 3.9 && fr > 0.001){ player.position.x *= 3.9/fr; player.position.z *= 3.9/fr; }
+    animatePerson(player, moving, elapsed, speed);
+
+    /* 拾取 */
+    if (!carrying) for (const p of pickups){
+      if (!p.taken && player.position.distanceTo(p.mesh.position) < 1.5){
+        p.taken = true; p.mesh.visible = false; carrying = p.kind;
+        toast(p.kind === "apple" ? "撿到一顆蘋果——送給誰好呢？" : "摘下一朵花——送給誰好呢？");
+        refreshHUD();
+      }
+    }
+  } else {
+    animatePerson(player, false, elapsed, 0);
+  }
+
+  /* NPC 巡邏（對話中站定面向玩家） */
+  for (const n of npcs){
+    const m = state.npcs[n.def.id];
+    if (dialogOpen && dialogNpc === n){
+      faceToward(n.mesh, player.position, dt);
+      animatePerson(n.mesh, false, elapsed + n.phase, 0);
+    } else if (playing){
+      n.wait -= dt;
+      const dist = n.mesh.position.distanceTo(n.target);
+      if (dist < 0.25){
+        n.moving = false;
+        if (n.wait <= 0){
+          const a = Math.random()*Math.PI*2, r = Math.random()*n.def.wander;
+          n.target.set(
+            THREE.MathUtils.clamp(n.def.home[0] + Math.cos(a)*r, -19, 19), 0,
+            THREE.MathUtils.clamp(n.def.home[1] + Math.sin(a)*r, -19, 19));
+          if (Math.hypot(n.target.x, n.target.z) < 4.4) n.target.x += 5;
+          n.wait = 1.2 + Math.random()*2.6;
+        }
+      } else {
+        n.moving = true;
+        tmpV.subVectors(n.target, n.mesh.position).normalize();
+        const sp = n.def.id === "tom" ? 3.1 : 1.35;
+        n.mesh.position.addScaledVector(tmpV, sp*dt);
+        faceToward(n.mesh, n.target, dt);
+      }
+      animatePerson(n.mesh, n.moving, elapsed + n.phase, n.def.id === "tom" ? 3.1 : 1.35);
+    } else {
+      animatePerson(n.mesh, false, elapsed + n.phase, 0);
+    }
+    /* 名牌投影 */
+    tmpV.copy(n.mesh.position); tmpV.y = 2.55; tmpV.project(camera);
+    const visible = tmpV.z < 1 && playing;
+    n.tag.style.display = visible ? "block" : "none";
+    if (visible){
+      n.tag.style.left = (tmpV.x*0.5 + 0.5) * innerWidth + "px";
+      n.tag.style.top = (-tmpV.y*0.5 + 0.5) * innerHeight + "px";
+    }
+  }
+
+  /* 接近偵測與提示 */
+  nearNpc = null; nearGate = false;
+  if (playing && !dialogOpen){
+    let best = 2.7;
+    for (const n of npcs){
+      const d = player.position.distanceTo(n.mesh.position);
+      if (d < best){ best = d; nearNpc = n; }
+    }
+    if (Math.abs(player.position.x) < 3.4 && player.position.z < -18.6) nearGate = true;
+  }
+  const hint = $("hint");
+  if (nearGate){
+    hint.style.display = "block";
+    hint.textContent = gateReady(state) ? (isTouch ? "點「互動」推開城門！" : "按 E 推開城門！")
+                                       : (isTouch ? "點「互動」查看城門" : "按 E 查看城門");
+  } else if (nearNpc){
+    hint.style.display = "block";
+    hint.textContent = isTouch ? `點「互動」與${nearNpc.def.name}說話` : `按 E 與${nearNpc.def.name}說話`;
+  } else hint.style.display = "none";
+
+  /* 鏡頭跟隨 */
+  const camTarget = tmpV.set(
+    player.position.x + Math.sin(camYaw)*Math.cos(camPitch)*camDist,
+    player.position.y + Math.sin(camPitch)*camDist + 1.2,
+    player.position.z + Math.cos(camYaw)*Math.cos(camPitch)*camDist);
+  camera.position.lerp(camTarget, Math.min(1, dt*5));
+  camera.lookAt(player.position.x, player.position.y + 1.7, player.position.z);
+
+  if (playing) refreshTimerOnly();
+  renderer.render(scene, camera);
+}
+let lastShownSecond = -1;
+function refreshTimerOnly(){
+  const s = Math.ceil(timeLeft);
+  if (s !== lastShownSecond){ lastShownSecond = s; refreshHUD(); }
+}
+function faceToward(mesh, pos, dt){
+  const targetYaw = Math.atan2(pos.x - mesh.position.x, pos.z - mesh.position.z);
+  let dy = targetYaw - mesh.rotation.y;
+  while (dy > Math.PI) dy -= Math.PI*2;
+  while (dy < -Math.PI) dy += Math.PI*2;
+  mesh.rotation.y += dy * Math.min(1, dt*8);
+}
+function animatePerson(mesh, moving, t, speed){
+  const u = mesh.userData;
+  if (moving){
+    const f = 4 + speed*1.15, swing = Math.sin(t*f)*0.62;
+    u.armL.rotation.x = swing; u.armR.rotation.x = -swing;
+    mesh.position.y = Math.abs(Math.sin(t*f))*0.09;
+    u.body.rotation.x = 0.07;
+  } else {
+    u.armL.rotation.x = Math.sin(t*1.7)*0.07;
+    u.armR.rotation.x = -Math.sin(t*1.7)*0.07;
+    mesh.position.y = Math.sin(t*1.7)*0.025;
+    u.body.rotation.x = 0;
+  }
+}
+
+/* ============ 啟動 ============ */
+addEventListener("resize", () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+camera.position.set(0, 8, 27);
+refreshHUD();
+animate();
+
+$("btnStart").onclick = () => {
+  $("title").style.display = "none";
+  playing = true; timeLeft = LOOP_SECONDS;
+  toast(`第 ${state.loop} 個一分鐘。所有人都記得你。`, 3600);
+  refreshHUD();
+};
+$("btnAgain").onclick = () => {
+  $("ending").style.display = "none";
+  won = false; playing = true; timeLeft = LOOP_SECONDS;
+  gateL.position.x = -1.48; gateR.position.x = 1.48; gateGlow.intensity = 0;
+  player.position.copy(PLAYER_START);
+  refreshHUD();
+};
+const forget = () => {
+  state = freshState(); save();
+  carrying = null; doneThisLoop.clear(); timeLeft = LOOP_SECONDS;
+  player.position.copy(PLAYER_START);
+  for (const p of pickups){ p.taken = false; p.mesh.visible = true; }
+  $("ending").style.display = "none"; $("title").style.display = "none";
+  won = false; playing = true;
+  toast("所有人都忘記了你。第 1 個一分鐘重新開始。", 3600);
+  refreshHUD();
+};
+$("btnForget").onclick = forget;
+$("btnForget2").onclick = forget;
+
+/* 除錯掛鉤（QA 用，不影響遊玩） */
+window.__OMK = { get state(){ return state; }, player, npcs, THREE,
+  start(){ $("btnStart").click(); },
+  teleport(x, z){ player.position.set(x, 0, z); },
+  setTime(s){ timeLeft = s; },
+  interact, get carrying(){ return carrying; } };
+
+/* QA 參數：?qa=start 直接開始；?qa=dialog:<npcId> 傳送到 NPC 前開對話 */
+const qa = new URLSearchParams(location.search).get("qa");
+if (qa === "start") { $("btnStart").click(); }
+if (qa && qa.startsWith("dialog:")) {
+  $("btnStart").click();
+  const n = npcs.find(x => x.def.id === qa.slice(7));
+  if (n) { player.position.set(n.mesh.position.x, 0, n.mesh.position.z + 2); openDialog(n); }
+}
+if (qa === "gate") { $("btnStart").click(); player.position.set(0, 0, -18); }

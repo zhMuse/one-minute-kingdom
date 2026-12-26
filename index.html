@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>一分鐘王國 One-Minute Kingdom</title>
+<style>
+  * { -webkit-tap-highlight-color: transparent; box-sizing: border-box; }
+  html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#1a1420;
+    font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif; color:#f3e9d2; }
+  #game { position:fixed; inset:0; }
+  canvas { display:block; }
+  .panel { background:rgba(24,18,32,.82); border:1px solid rgba(212,175,55,.55);
+    border-radius:12px; backdrop-filter:blur(6px); box-shadow:0 8px 32px rgba(0,0,0,.45); }
+  /* HUD */
+  #hud { position:fixed; top:12px; left:50%; transform:translateX(-50%); z-index:10;
+    display:flex; align-items:center; gap:14px; padding:8px 18px; pointer-events:none; }
+  #timer { font-family:Georgia,"Noto Serif TC",serif; font-size:30px; font-weight:700;
+    color:#f6d67c; min-width:64px; text-align:center; line-height:1; }
+  #timer.danger { color:#ff7a6b; animation:pulse .5s infinite alternate; }
+  @keyframes pulse { from{transform:scale(1)} to{transform:scale(1.12)} }
+  #loopInfo { font-size:13px; line-height:1.5; color:#e8dcc0; }
+  #loopInfo b { color:#f6d67c; }
+  #objective { position:fixed; top:12px; left:12px; z-index:10; padding:10px 14px;
+    font-size:13px; line-height:1.7; max-width:230px; pointer-events:none; }
+  #objective .t { font-family:Georgia,"Noto Serif TC",serif; color:#f6d67c; font-size:15px; }
+  .key { display:inline-block; width:18px; text-align:center; border-radius:4px;
+    background:rgba(212,175,55,.18); margin-right:6px; }
+  .support-yes { color:#9fe8a9; } .support-no { color:#8d8271; }
+  #carry { position:fixed; top:12px; right:12px; z-index:10; padding:8px 14px; font-size:14px; pointer-events:none; }
+  #hint { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); z-index:10;
+    padding:8px 18px; font-size:15px; display:none; pointer-events:none; white-space:nowrap; }
+  #toast { position:fixed; bottom:76px; left:50%; transform:translateX(-50%); z-index:11;
+    padding:8px 18px; font-size:14px; color:#f6d67c; display:none; pointer-events:none; white-space:nowrap; }
+  #controlsHelp { position:fixed; bottom:12px; right:12px; z-index:9; font-size:12px;
+    color:rgba(243,233,210,.75); text-align:right; line-height:1.6; pointer-events:none;
+    text-shadow:0 1px 4px #000; }
+  /* NPC 名牌 */
+  .nametag { position:fixed; z-index:5; transform:translate(-50%,-100%); pointer-events:none;
+    font-size:13px; font-weight:700; color:#fff7e0; text-shadow:0 1px 4px #000,0 0 8px rgba(0,0,0,.6);
+    white-space:nowrap; }
+  .nametag .role { font-weight:400; font-size:11px; color:#f6d67c; }
+  .nametag .heart { color:#ff9db0; font-size:11px; }
+  /* 對話 */
+  #dialog { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); z-index:20;
+    width:min(560px, calc(100vw - 24px)); padding:18px 20px 14px; display:none; }
+  #dlgName { font-family:Georgia,"Noto Serif TC",serif; font-size:19px; color:#f6d67c; }
+  #dlgMemory { font-size:12px; color:#c9b896; margin:2px 0 8px; }
+  #dlgText { font-size:16px; line-height:1.75; min-height:56px; }
+  #dlgChoices { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .choice { background:rgba(212,175,55,.14); color:#f3e9d2; border:1px solid rgba(212,175,55,.6);
+    border-radius:999px; padding:8px 16px; font-size:14px; cursor:pointer; font-family:inherit; }
+  .choice:hover, .choice:active { background:rgba(212,175,55,.38); }
+  .choice.leave { border-color:rgba(243,233,210,.35); background:transparent; }
+  /* 標題 / 結算 */
+  .overlay { position:fixed; inset:0; z-index:30; display:flex; align-items:center; justify-content:center;
+    background:radial-gradient(ellipse at center, rgba(26,18,38,.25), rgba(10,6,18,.78)); }
+  .card { width:min(520px, calc(100vw - 32px)); padding:34px 36px 28px; text-align:center; }
+  .card h1 { font-family:Georgia,"Noto Serif TC",serif; font-size:42px; margin:0 0 4px; color:#f6d67c;
+    letter-spacing:.12em; }
+  .card .sub { font-size:13px; letter-spacing:.35em; color:#c9b896; margin-bottom:18px; }
+  .card p { font-size:15px; line-height:1.9; text-align:left; }
+  .bigbtn { margin-top:16px; background:linear-gradient(180deg,#e8c65a,#c49a2e); color:#2a1e08;
+    border:none; border-radius:999px; padding:13px 42px; font-size:17px; font-weight:700;
+    cursor:pointer; font-family:inherit; box-shadow:0 6px 20px rgba(212,175,55,.35); }
+  .bigbtn:hover { filter:brightness(1.08); }
+  .ghostbtn { margin-top:12px; background:transparent; color:#c9b896; border:1px solid rgba(201,184,150,.5);
+    border-radius:999px; padding:8px 22px; font-size:13px; cursor:pointer; font-family:inherit; }
+  /* 手機搖桿 */
+  #joy { position:fixed; left:22px; bottom:26px; z-index:15; width:118px; height:118px;
+    border-radius:50%; border:1px solid rgba(212,175,55,.5); background:rgba(24,18,32,.4);
+    display:none; touch-action:none; }
+  #joyKnob { position:absolute; left:50%; top:50%; width:52px; height:52px; border-radius:50%;
+    background:rgba(212,175,55,.55); transform:translate(-50%,-50%); }
+  #btnAct { position:fixed; right:26px; bottom:40px; z-index:15; width:76px; height:76px;
+    border-radius:50%; border:1px solid rgba(212,175,55,.7); background:rgba(212,175,55,.35);
+    color:#fff7e0; font-size:16px; font-weight:700; display:none; font-family:inherit; touch-action:none; }
+  body.touch #joy, body.touch #btnAct { display:block; }
+  body.touch #controlsHelp { display:none; }
+  body.touch #objective { max-width:170px; font-size:12px; }
+  #fade { position:fixed; inset:0; background:#fff8e6; opacity:0; pointer-events:none; z-index:25;
+    transition:opacity .45s; }
+  @media (max-width:640px){
+    #timer{font-size:24px;min-width:52px} #hud{gap:8px;padding:6px 12px;left:auto;right:12px;transform:none}
+    #objective{top:12px;left:12px}
+    .card h1{font-size:32px} #carry{top:auto;bottom:140px}
+  }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./lib/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="game"></div>
+<div id="objective" class="panel"></div>
+<div id="hud" class="panel">
+  <div id="timer">60</div>
+  <div id="loopInfo"></div>
+</div>
+<div id="carry" class="panel" style="display:none"></div>
+<div id="hint" class="panel"></div>
+<div id="toast" class="panel"></div>
+<div id="controlsHelp">WASD 移動 · Shift 疾跑 · E 互動<br>拖曳滑鼠環繞鏡頭 · 滾輪縮放</div>
+
+<div id="dialog" class="panel">
+  <div id="dlgName"></div>
+  <div id="dlgMemory"></div>
+  <div id="dlgText"></div>
+  <div id="dlgChoices"></div>
+</div>
+
+<div id="joy"><div id="joyKnob"></div></div>
+<button id="btnAct">互動</button>
+<div id="fade"></div>
+
+<div id="title" class="overlay">
+  <div class="card panel">
+    <h1>一分鐘王國</h1>
+    <div class="sub">ONE-MINUTE KINGDOM</div>
+    <p>王國被困在一分鐘裡。每 60 秒，一切重置，你回到原點——<b>但所有人都記得你做過的事</b>。</p>
+    <p>城門需要守衛長、長老、商人與鐘樓匠四人同時同意才能打開。你沒有武器，只有別人的記憶：送禮、幫忙、守約……或者說謊、恐嚇、操縱人心。</p>
+    <p style="color:#c9b896;font-size:13px">提示：每輪廣場上有一顆蘋果與一朵花，只能帶一件。米拉的話會傳到長老耳中，湯姆的八卦會傳給商人與守衛長。謊言，也會傳出去。</p>
+    <button class="bigbtn" id="btnStart">踏入王國</button><br>
+    <button class="ghostbtn" id="btnForget">讓所有人遺忘一切（重置存檔）</button>
+  </div>
+</div>
+
+<div id="ending" class="overlay" style="display:none">
+  <div class="card panel">
+    <h1 style="font-size:34px">城門開啟了</h1>
+    <div class="sub">THE GATE IS OPEN</div>
+    <p id="endingText" style="text-align:center"></p>
+    <button class="bigbtn" id="btnAgain">再玩一次（保留記憶）</button><br>
+    <button class="ghostbtn" id="btnForget2">讓所有人遺忘一切</button>
+  </div>
+</div>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

@@ -27,7 +27,33 @@
   .key { display:inline-block; width:18px; text-align:center; border-radius:4px;
     background:rgba(212,175,55,.18); margin-right:6px; }
   .support-yes { color:#9fe8a9; } .support-no { color:#8d8271; }
-  #carry { position:fixed; top:12px; right:12px; z-index:10; padding:8px 14px; font-size:14px; pointer-events:none; }
+  #carry { position:fixed; top:12px; right:12px; z-index:10; padding:6px 14px 6px 8px; font-size:14px;
+    pointer-events:none; display:none; align-items:center; gap:9px; }
+  #carry img { width:38px; height:38px; border-radius:50%; object-fit:cover;
+    border:1px solid rgba(212,175,55,.8); }
+  .hudIcon { width:40px; height:40px; border-radius:50%; object-fit:cover;
+    border:1px solid rgba(212,175,55,.8); flex:none; }
+  #objective .objHead { display:flex; align-items:center; gap:9px; margin-bottom:5px; }
+  #objective .objHead img { width:42px; height:42px; border-radius:50%; object-fit:cover;
+    border:1px solid rgba(212,175,55,.8); }
+  #objective .npcRow { display:flex; align-items:center; gap:8px; padding:2px 0; }
+  #objective .npcRow img { width:30px; height:30px; border-radius:50%; object-fit:cover;
+    border:2px solid rgba(141,130,113,.7); filter:grayscale(.55) brightness(.82); }
+  #objective .npcRow.yes img { border-color:#9fe8a9; filter:none;
+    box-shadow:0 0 9px rgba(159,232,169,.55); }
+  /* 右上工具鈕（編年史 / 音效） */
+  #tools { position:fixed; top:76px; right:12px; z-index:12; display:flex; gap:8px; }
+  .toolBtn { width:46px; height:46px; border-radius:50%; padding:0; cursor:pointer; overflow:hidden;
+    border:1px solid rgba(212,175,55,.75); background:rgba(24,18,32,.82); position:relative; }
+  .toolBtn img { width:100%; height:100%; object-fit:cover; display:block; }
+  .toolBtn.off img { filter:grayscale(.9) brightness(.55); }
+  .toolBtn.off::after { content:""; position:absolute; left:6px; right:6px; top:50%; height:2px;
+    background:#ff7a6b; transform:rotate(-38deg); }
+  /* 王國記憶編年史 */
+  #chronicle { position:fixed; top:132px; right:12px; z-index:12; width:min(300px, calc(100vw - 24px));
+    max-height:52vh; overflow:auto; padding:14px 16px; display:none; font-size:13px; line-height:1.75; }
+  #chronicle .t { font-family:Georgia,"Noto Serif TC",serif; color:#f6d67c; font-size:16px; margin-bottom:6px; }
+  #chronicle .loopTag { color:#c9b896; font-size:11px; margin-right:6px; }
   #hint { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); z-index:10;
     padding:8px 18px; font-size:15px; display:none; pointer-events:none; white-space:nowrap; }
   #toast { position:fixed; bottom:76px; left:50%; transform:translateX(-50%); z-index:11;
@@ -43,7 +69,13 @@
   .nametag .heart { color:#ff9db0; font-size:11px; }
   /* 對話 */
   #dialog { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); z-index:20;
-    width:min(560px, calc(100vw - 24px)); padding:18px 20px 14px; display:none; }
+    width:min(600px, calc(100vw - 24px)); padding:16px 18px 14px; display:none; }
+  #dlgBody { display:flex; gap:16px; }
+  #dlgPortrait { width:118px; height:118px; flex:none; object-fit:cover; border-radius:10px;
+    border:2px solid rgba(212,175,55,.75); box-shadow:0 6px 18px rgba(0,0,0,.5); }
+  #dlgMain { min-width:0; flex:1; }
+  .choice img { width:22px; height:22px; border-radius:50%; object-fit:cover;
+    vertical-align:-6px; margin-right:7px; border:1px solid rgba(212,175,55,.8); }
   #dlgName { font-family:Georgia,"Noto Serif TC",serif; font-size:19px; color:#f6d67c; }
   #dlgMemory { font-size:12px; color:#c9b896; margin:2px 0 8px; }
   #dlgText { font-size:16px; line-height:1.75; min-height:56px; }
@@ -58,6 +90,11 @@
   .card { width:min(520px, calc(100vw - 32px)); padding:34px 36px 28px; text-align:center; }
   .card h1 { font-family:Georgia,"Noto Serif TC",serif; font-size:42px; margin:0 0 4px; color:#f6d67c;
     letter-spacing:.12em; }
+  .card .gateArt { width:128px; height:128px; border-radius:50%; object-fit:cover;
+    border:2px solid rgba(212,175,55,.85); box-shadow:0 8px 28px rgba(0,0,0,.55); margin-bottom:10px; }
+  .castRow { display:flex; justify-content:center; gap:8px; margin:12px 0 2px; }
+  .castRow img { width:52px; height:52px; border-radius:50%; object-fit:cover;
+    border:2px solid rgba(212,175,55,.7); }
   .card .sub { font-size:13px; letter-spacing:.35em; color:#c9b896; margin-bottom:18px; }
   .card p { font-size:15px; line-height:1.9; text-align:left; }
   .bigbtn { margin-top:16px; background:linear-gradient(180deg,#e8c65a,#c49a2e); color:#2a1e08;
@@ -84,6 +121,14 @@
     #timer{font-size:24px;min-width:52px} #hud{gap:8px;padding:6px 12px;left:auto;right:12px;transform:none}
     #objective{top:12px;left:12px}
     .card h1{font-size:32px} #carry{top:auto;bottom:140px}
+    #dlgPortrait{width:78px;height:78px} #dlgBody{gap:11px}
+    #objective{max-width:150px;padding:8px 10px;font-size:11px;line-height:1.45}
+    #objective .objHead img{width:30px;height:30px}
+    #objective .npcRow img{width:22px;height:22px}
+    #objective .t{font-size:13px}
+    .hudIcon{width:30px;height:30px} #loopInfo{font-size:11px}
+    #tools{top:118px} #chronicle{top:172px}
+    .castRow img{width:42px;height:42px} .card .gateArt{width:96px;height:96px}
   }
 </style>
 <script type="importmap">
@@ -94,18 +139,29 @@
 <div id="game"></div>
 <div id="objective" class="panel"></div>
 <div id="hud" class="panel">
+  <img class="hudIcon" src="assets/icon-bell.jpg" alt="鐘">
   <div id="timer">60</div>
   <div id="loopInfo"></div>
 </div>
-<div id="carry" class="panel" style="display:none"></div>
+<div id="carry" class="panel"></div>
+<div id="tools">
+  <button class="toolBtn" id="btnChronicle" title="王國記憶編年史"><img src="assets/icon-scroll.jpg" alt="編年史"></button>
+  <button class="toolBtn" id="btnSound" title="音效開關"><img src="assets/icon-bell.jpg" alt="音效"></button>
+</div>
+<div id="chronicle" class="panel"></div>
 <div id="hint" class="panel"></div>
 <div id="toast" class="panel"></div>
 <div id="controlsHelp">WASD 移動 · Shift 疾跑 · E 互動<br>拖曳滑鼠環繞鏡頭 · 滾輪縮放</div>
 
 <div id="dialog" class="panel">
-  <div id="dlgName"></div>
-  <div id="dlgMemory"></div>
-  <div id="dlgText"></div>
+  <div id="dlgBody">
+    <img id="dlgPortrait" src="assets/portrait-roland.jpg" alt="">
+    <div id="dlgMain">
+      <div id="dlgName"></div>
+      <div id="dlgMemory"></div>
+      <div id="dlgText"></div>
+    </div>
+  </div>
   <div id="dlgChoices"></div>
 </div>
 
@@ -115,11 +171,20 @@
 
 <div id="title" class="overlay">
   <div class="card panel">
+    <img class="gateArt" src="assets/icon-gate.jpg" alt="城門">
     <h1>一分鐘王國</h1>
     <div class="sub">ONE-MINUTE KINGDOM</div>
     <p>王國被困在一分鐘裡。每 60 秒，一切重置，你回到原點——<b>但所有人都記得你做過的事</b>。</p>
     <p>城門需要守衛長、長老、商人與鐘樓匠四人同時同意才能打開。你沒有武器，只有別人的記憶：送禮、幫忙、守約……或者說謊、恐嚇、操縱人心。</p>
     <p style="color:#c9b896;font-size:13px">提示：每輪廣場上有一顆蘋果與一朵花，只能帶一件。米拉的話會傳到長老耳中，湯姆的八卦會傳給商人與守衛長。謊言，也會傳出去。</p>
+    <div class="castRow">
+      <img src="assets/portrait-roland.jpg" alt="羅蘭" title="羅蘭 · 守衛長">
+      <img src="assets/portrait-ada.jpg" alt="艾達" title="艾達 · 長老">
+      <img src="assets/portrait-barto.jpg" alt="巴托" title="巴托 · 商人">
+      <img src="assets/portrait-cole.jpg" alt="柯爾" title="柯爾 · 鐘樓匠">
+      <img src="assets/portrait-mira.jpg" alt="米拉" title="米拉 · 花店女孩">
+      <img src="assets/portrait-tom.jpg" alt="湯姆" title="湯姆 · 街頭少年">
+    </div>
     <button class="bigbtn" id="btnStart">踏入王國</button><br>
     <button class="ghostbtn" id="btnForget">讓所有人遺忘一切（重置存檔）</button>
   </div>
@@ -127,6 +192,7 @@
 
 <div id="ending" class="overlay" style="display:none">
   <div class="card panel">
+    <img class="gateArt" src="assets/icon-gate.jpg" alt="開啟的城門">
     <h1 style="font-size:34px">城門開啟了</h1>
     <div class="sub">THE GATE IS OPEN</div>
     <p id="endingText" style="text-align:center"></p>

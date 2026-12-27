@@ -10,7 +10,9 @@
 - **手機**：虛擬搖桿 + 互動鈕
 - 每輪廣場上有一顆蘋果與一朵花，只能帶一件
 - 米拉的話會傳到長老耳中；湯姆的八卦會傳給商人與守衛長
-- 承諾了就要在這一分鐘內兌現，否則他會記得你失約
+- 每個人都有自己的日程：湯姆 20 秒衝過廣場、米拉會去找艾達聊天、柯爾在鐘響前發抖
+- 承諾了就要在這一分鐘內兌現，否則他會記得你失約；做錯事可以道歉——記憶不會消失，但門檻會降低
+- 右上角卷軸圖示可看「王國記憶編年史」：誰記得你做過什麼，一條一條寫著
 - 對話時時間暫停；記憶存在瀏覽器 localStorage，關掉分頁也不會忘
 
 ## 執行
@@ -27,10 +29,14 @@ Three.js 已 vendored 在 `lib/`（MIT），不需網路、不需 build。
 - `index.html` — UI 與樣式
 - `src/main.js` — Three.js 場景、角色、輸入、對話、循環
 - `src/memory.js` — NPC 記憶系統（純邏輯，可測試）
-- `tests/memory.test.mjs` — `node tests/memory.test.mjs`
+- `src/schedule.js` — NPC 日程與定點事件（純邏輯，可測試）
+- `src/audio.js` — Web Audio 程序化音效（鐘聲/環境音，零音檔）
+- `assets/` — NPC 頭像、UI 圖示、場景質感貼圖（生成圖裁切）
+- `tests/` — `node tests/memory.test.mjs && node tests/schedule.test.mjs`
 - `docs/DESIGN.md` — 完整設計文件與分階段計畫
 - `docs/PROGRESS.md` — 開發進度與已知問題
 
 ## 狀態
-v0.1 垂直切片：3D 廣場、6 位 NPC、60 秒循環、記憶與八卦、開門結局。
+v0.2：NPC 日程與定點事件、八卦/謊言事件鏈與道歉、記憶編年史、程序化音效、
+圖片素材 UI（頭像/圖示）、石造質感貼圖。
 下一步見 `docs/DESIGN.md` 分階段計畫。

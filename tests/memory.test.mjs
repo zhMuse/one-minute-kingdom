@@ -55,3 +55,35 @@ ok(gateReady(s), "gate ready when all four support");
 ok(titleFor(s) === "慷慨的陌生人", "title by gifts");
 
 console.log(`memory.test: ${n} assertions passed`);
+
+// --- 階段二：道歉、八卦去重、編年史、舊存檔遷移 ---
+import { migrateState } from "../src/memory.js";
+
+// 說謊被抓後：沒道歉門檻高，道歉後 trust>=3 即可
+s = freshState();
+applyAction(s, "roland", "chat"); applyAction(s, "roland", "gift"); applyAction(s, "roland", "lie");
+settleLoop(s); // caughtLie, trust = 1+2+1-3 = 1
+ok(s.npcs.roland.flags.caughtLie && !supportsGate(s, "roland"), "caught lie blocks");
+applyAction(s, "roland", "apologize"); applyAction(s, "roland", "help");
+ok(s.npcs.roland.trust === 3 && supportsGate(s, "roland"), "apology + help restores support");
+
+// 同一輪對米拉送禮+幫忙，艾達只聽一次好話（去重），且記下來源
+s = freshState();
+applyAction(s, "mira", "gift"); applyAction(s, "mira", "help");
+settleLoop(s);
+ok(s.npcs.ada.trust === 1 && s.npcs.ada.heard.kind === 1, "gossip deduped per loop");
+ok(s.npcs.ada.lastGossipFrom === "mira", "gossip source remembered");
+
+// 編年史記錄行為與事件
+ok(s.chronicle.some(e => e.kind === "gift" && e.npc === "mira"), "chronicle gift");
+ok(s.chronicle.some(e => e.kind === "heardKind" && e.npc === "ada" && e.from === "mira"), "chronicle gossip");
+
+// v1 舊存檔遷移不丟記憶
+const old = { loop: 7, won: false, npcs: { roland: { trust: 3, fear: 0, debt: 1, meetings: 4, lastSeenLoop: 6, flags: { met: true } } },
+  stats: { gifts: 2 }, pendingGossip: [] };
+const migrated = migrateState(JSON.parse(JSON.stringify(old)));
+ok(migrated.loop === 7 && migrated.npcs.roland.trust === 3, "migrate keeps memory");
+ok(migrated.npcs.ada && migrated.chronicle.length === 0 && migrated.stats.apologies === 0, "migrate fills new fields");
+ok(migrateState(null).loop === 1, "migrate garbage -> fresh");
+
+console.log(`memory.test stage2: ${n} assertions passed total`);

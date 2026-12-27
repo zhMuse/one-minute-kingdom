@@ -7,7 +7,8 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 export function freshMemory() {
   return {
     trust: 0, fear: 0, debt: 0, meetings: 0, lastSeenLoop: -1,
-    flags: {}, // met, gotGift, liedTo, caughtLie, promised, keptPromise, brokePromise, helped, scared, warned
+    heard: { kind: 0, cruel: 0 }, lastGossipFrom: null,
+    flags: {}, // met, gotGift, liedTo, caughtLie, promised, keptPromise, brokePromise, helped, scared, warned, apologized
   };
 }
 
@@ -15,10 +16,33 @@ export function freshState() {
   const npcs = {};
   for (const id of ["roland", "ada", "barto", "cole", "mira", "tom"]) npcs[id] = freshMemory();
   return {
-    loop: 1, won: false, npcs,
-    stats: { gifts: 0, lies: 0, promises: 0, kept: 0, broken: 0, helps: 0, scares: 0 },
+    version: 2, loop: 1, won: false, npcs,
+    stats: { gifts: 0, lies: 0, promises: 0, kept: 0, broken: 0, helps: 0, scares: 0, apologies: 0 },
     pendingGossip: [], // {from, to, kind} 下一輪生效
+    chronicle: [], // {loop, kind, npc, from?} 王國記憶編年史（上限 40）
   };
+}
+
+// 舊存檔（v1）補齊新欄位，不丟記憶。
+export function migrateState(state) {
+  if (!state || typeof state !== "object" || !state.npcs) return freshState();
+  const fresh = freshState();
+  for (const id of Object.keys(fresh.npcs)) {
+    state.npcs[id] = Object.assign(freshMemory(), state.npcs[id] || {});
+    state.npcs[id].heard = Object.assign({ kind: 0, cruel: 0 }, state.npcs[id].heard || {});
+    state.npcs[id].flags = state.npcs[id].flags || {};
+  }
+  state.stats = Object.assign(fresh.stats, state.stats || {});
+  state.pendingGossip = state.pendingGossip || [];
+  state.chronicle = state.chronicle || [];
+  state.loop = state.loop || 1;
+  state.version = 2;
+  return state;
+}
+
+function logChronicle(state, kind, npc, from = null) {
+  state.chronicle.push({ loop: state.loop, kind, npc, ...(from ? { from } : {}) });
+  if (state.chronicle.length > 40) state.chronicle.splice(0, state.chronicle.length - 40);
 }
 
 // 玩家行為 → 記憶變化。回傳給 UI 顯示的記憶提示文字（或 null）。
@@ -35,34 +59,42 @@ export function applyAction(state, npcId, action) {
       return m.meetings <= 1 ? "他記住了你的臉" : null;
     case "gift":
       m.trust = clamp(m.trust + 2, -5, 5); m.debt = clamp(m.debt + 1, -3, 3);
-      m.flags.gotGift = true; s.gifts++;
+      m.flags.gotGift = true; s.gifts++; logChronicle(state, "gift", npcId);
       queueGossip(state, npcId, "kind");
       return "他會記得這份禮物";
     case "help":
       m.trust = clamp(m.trust + 1, -5, 5); m.debt = clamp(m.debt + 1, -3, 3);
-      m.flags.helped = true; s.helps++;
+      m.flags.helped = true; s.helps++; logChronicle(state, "help", npcId);
       queueGossip(state, npcId, "kind");
       return "他欠你一個人情";
     case "warn": // 鐘響前提醒柯爾
-      m.trust = clamp(m.trust + 2, -5, 5); m.flags.warned = true; s.helps++;
+      m.trust = clamp(m.trust + 2, -5, 5); m.flags.warned = true; s.helps++; logChronicle(state, "warn", npcId);
       return "他記得你在鐘響前提醒他";
     case "lie":
-      m.trust = clamp(m.trust + 1, -5, 5); m.flags.liedTo = true; s.lies++;
+      m.trust = clamp(m.trust + 1, -5, 5); m.flags.liedTo = true; s.lies++; logChronicle(state, "lie", npcId);
       queueGossip(state, npcId, "lie"); // 謊言會被傳出去，下一輪可能被抓
       return "他相信了你……暫時";
     case "promise":
-      m.flags.promised = true; s.promises++;
+      m.flags.promised = true; s.promises++; logChronicle(state, "promise", npcId);
       return "承諾被記下了——在這一分鐘內兌現";
     case "keepPromise":
       if (!m.flags.promised) return null;
       m.flags.promised = false; m.flags.keptPromise = true;
-      m.trust = clamp(m.trust + 2, -5, 5); s.kept++;
+      m.trust = clamp(m.trust + 2, -5, 5); s.kept++; logChronicle(state, "keepPromise", npcId);
       return "你守住了承諾，他記得";
     case "scare":
       m.fear = clamp(m.fear + 2, 0, 5); m.trust = clamp(m.trust - 2, -5, 5);
-      m.flags.scared = true; s.scares++;
+      m.flags.scared = true; s.scares++; logChronicle(state, "scare", npcId);
       queueGossip(state, npcId, "cruel");
       return "他會記得這份恐懼";
+    case "apologize":
+      // 道歉不抹除記憶，但讓心結可用一般善意彌補（見 supportsGate）。
+      if (m.flags.apologized && !m.flags.caughtLie && !m.flags.brokePromise) return null;
+      m.flags.apologized = true; s.apologies++;
+      m.trust = clamp(m.trust + 1, -5, 5);
+      m.fear = clamp(m.fear - 1, 0, 5);
+      logChronicle(state, "apologize", npcId);
+      return "他記得你道過歉";
     default:
       throw new Error("unknown action " + action);
   }
@@ -91,18 +123,26 @@ export function settleLoop(state) {
     if (m.flags.promised) {
       m.flags.promised = false; m.flags.brokePromise = true;
       m.trust = clamp(m.trust - 2, -5, 5); state.stats.broken++;
-      events.push({ npc: id, kind: "brokePromise" });
+      events.push({ npc: id, kind: "brokePromise" }); logChronicle(state, "brokePromise", id);
     }
   }
+  const seenGossip = new Set();
   for (const g of state.pendingGossip) {
+    const key = `${g.from}>${g.to}:${g.kind}`;
+    if (seenGossip.has(key)) continue; // 同一輪同一句八卦只傳一次，不重複疊加
+    seenGossip.add(key);
     const target = state.npcs[g.to];
     if (g.kind === "kind") {
       target.trust = clamp(target.trust + 1, -5, 5);
+      target.heard.kind++; target.lastGossipFrom = g.from;
       events.push({ npc: g.to, kind: "heardKind", from: g.from });
+      logChronicle(state, "heardKind", g.to, g.from);
     } else if (g.kind === "cruel") {
       target.fear = clamp(target.fear + 1, 0, 5);
       target.trust = clamp(target.trust - 1, -5, 5);
+      target.heard.cruel++; target.lastGossipFrom = g.from;
       events.push({ npc: g.to, kind: "heardCruel", from: g.from });
+      logChronicle(state, "heardCruel", g.to, g.from);
     } else if (g.kind === "lie") {
       // 對傳話者說的謊會傳到關鍵人物耳中並被拆穿；
       // 對關鍵人物說的謊，傳話者也會聽說並回傳拆穿。
@@ -110,7 +150,7 @@ export function settleLoop(state) {
       if (liarVictim.flags.liedTo && !liarVictim.flags.caughtLie) {
         liarVictim.flags.caughtLie = true;
         liarVictim.trust = clamp(liarVictim.trust - 3, -5, 5);
-        events.push({ npc: g.from, kind: "caughtLie" });
+        events.push({ npc: g.from, kind: "caughtLie" }); logChronicle(state, "caughtLie", g.from, g.to);
       }
     }
   }
@@ -123,7 +163,8 @@ export function settleLoop(state) {
 export function supportsGate(state, npcId) {
   const m = state.npcs[npcId];
   if (m.flags.caughtLie || m.flags.brokePromise) {
-    return m.trust >= 4 && m.debt >= 2; // 心結要用更大的善意彌補
+    if (m.flags.apologized) return m.trust >= 3; // 道過歉：門檻回到一般信任
+    return m.trust >= 4 && m.debt >= 2; // 沒道歉：心結要用更大的善意彌補
   }
   return m.trust >= 3 || m.debt >= 2;
 }

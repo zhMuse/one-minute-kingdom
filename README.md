@@ -27,7 +27,8 @@ Three.js 已 vendored 在 `lib/`（MIT），不需網路、不需 build。
 
 ## 結構
 - `index.html` — UI 與樣式
-- `src/main.js` — Three.js 場景、角色、輸入、對話、循環
+- `src/main.js` — Three.js 場景（天空/遠山/雲/建築）、輸入、對話、循環
+- `src/character.js` — 程序化角色建模（對照頭像的服裝配件、眨眼、步態）
 - `src/memory.js` — NPC 記憶系統（純邏輯，可測試）
 - `src/schedule.js` — NPC 日程與定點事件（純邏輯，可測試）
 - `src/audio.js` — Web Audio 程序化音效（鐘聲/環境音，零音檔）
@@ -37,6 +38,7 @@ Three.js 已 vendored 在 `lib/`（MIT），不需網路、不需 build。
 - `docs/PROGRESS.md` — 開發進度與已知問題
 
 ## 狀態
-v0.2：NPC 日程與定點事件、八卦/謊言事件鏈與道歉、記憶編年史、程序化音效、
-圖片素材 UI（頭像/圖示）、石造質感貼圖。
+v0.3：角色模型全面重做（服裝配件對照頭像、眨眼、腿部步態）、漸層天空與遠山雲團、
+多面體樹冠、光暈貼圖（便宜的 bloom 替代）、效能實測 489 draw calls / 約 90k 三角形。
+v0.2：NPC 日程、八卦/謊言事件鏈、記憶編年史、程序化音效、圖片 UI、質感貼圖。
 下一步見 `docs/DESIGN.md` 分階段計畫。

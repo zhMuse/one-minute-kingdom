@@ -61,3 +61,48 @@
 - 角色模型升級（比例、服裝配件、表情/眨眼）、樹木與天空、光影（陰影品質/泛光評估）
 - 效能實測（draw calls、手機幀率）與 Three.js 版本評估（現 vendored 舊版；
   查證 2026-12：r188 為最新，WebGPU 需 bundler tree-shaking 才不臃腫，暫維持 WebGL）
+
+## 2026-12-29 夜 — 階段三：角色模型 + 天空/遠山/雲 + 樹木 + 光暈 + 效能實測
+查證（動手前）：
+- 模組化服裝槽位（服裝掛同一骨架、依槽位替換）：
+  https://gamecrew.ai/techniques/three/modular-wardrobe-body-masking
+  ——本專案無骨骼動畫，改用樞紐 Group（肩/髖/頭）分槽，效果相同、零依賴。
+- Bloom 後處理在手機的代價（全螢幕 pass 隨像素數爆發）與便宜替代
+  （additive glow sprite）：https://www.nassar-apps.com/articles/post-processing-pipelines-bloom-dof-ssao-ssr
+  ——決定不加 EffectComposer，用光暈貼圖，保住 MSAA 與手機幀率。
+- Sky dome 寫法（BackSide 球、依視線高度漸層、地平線與霧色銜接、fog:false）：
+  https://www.skillsdirectory.com/skills/nicksonthc-threejs-ghibli-sky-clouds
+
+完成：
+- 角色全面重做（`src/character.js`，對照頭像）：身高/體型差異、腿+靴、收腰軀幹、
+  手臂三段（袖/前臂/手）、臉（眼+高光、眉、鼻、嘴、耳、腮紅）、眨眼、待機張望、
+  走路腿部擺動與身體傾斜。專屬配件：羅蘭鋼盔紅羽/肩甲/胸甲/披風/佩劍、
+  艾達髮髻/披肩/胸針/拐杖/微駝、巴托扁帽/鬍子/毛領/圍裙/錢袋、
+  柯爾兜帽/齒輪飾/工具袋、米拉長髮/髮花/裙/花籃、湯姆扁帽/斜背帶/側包/膝蓋補丁、
+  玩家圍巾/腰包。共享材質與幾何快取，小零件不投陰影。
+- 天空：漸層天穹 shader（地平線暖橘→暮粉→藍紫天頂）+ 太陽輝光；
+  遠山剪影環（雪頂、霧外層次）；雲團 InstancedMesh（110 顆扁球、一個 draw call）緩慢漂移。
+- 樹木：分叉枝幹 + 六團多面體樹冠（flatShading、四種綠）+ 果實/花點 InstancedMesh。
+- 光暈：路燈、噴泉金球、城門 additive sprite；城門光暈隨同意人數變亮變大。
+- 鵝卵石貼圖密度提高（repeat 9→14），石頭比例更接近真實。
+- 草地花點改 InstancedMesh；新增 QA 參數 `?qa=cast`（全員定裝照）與 `?qa=perf`。
+
+驗證：
+- 單元測試全過（memory 26 + schedule 1460 條斷言）。
+- 無頭 Chromium（SwiftShader，`--use-angle=swiftshader --enable-unsafe-swiftshader`）
+  截圖：全員定裝、桌面遊玩、52 秒柯爾慌張、手機對話（390×844）。
+  截圖抓到並修正：定裝照被樹擋/湯姆出框、遠山被霧洗成米色金字塔、雲太低太暗、
+  羅蘭羽飾太小、圍裙太像告示牌。
+- 效能實測（`?qa=perf`，桌面視角）：489 draw calls、約 90k 三角形、
+  541 meshes、11 programs。三角形很輕；draw call 偏高主要來自角色零件數，
+  真機幀率未驗證——若手機卡頓，下一步是合併角色靜態零件或降像素比上限。
+
+已知問題 / 未驗證：
+- 真機手機效能、觸控手感、音效聽感仍未驗證（無頭截圖只證明版面與邏輯）。
+- 臉部在一般遊玩距離偏小；表情不隨記憶變化（恐懼/信任只有台詞）。
+- 建築仍是方盒+錐屋頂，窗框/屋簷/煙囪等細節未做。
+
+下一步（階段四候選）：
+- 建築細節（窗框、屋簷、煙囪炊煙、招牌）與廣場道具（木桶、板條箱、晾衣繩）
+- 表情隨記憶變化（眉形/嘴形）、對話時鏡頭推近
+- 更多事件與結局分支、新手引導

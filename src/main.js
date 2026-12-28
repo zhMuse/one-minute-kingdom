@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { freshState, migrateState, applyAction, settleLoop, supportsGate, gateReady, titleFor, KEY_NPCS } from "./memory.js";
 import { scheduleAt, LOOP_EVENTS } from "./schedule.js";
 import { GameAudio } from "./audio.js";
+import { makePerson, animatePerson } from "./character.js";
 const audio = new GameAudio();
 
 /* ============ 存檔 ============ */
@@ -134,7 +135,98 @@ sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.camera.left = -34; sun.shadow.camera.right = 34;
 sun.shadow.camera.top = 34; sun.shadow.camera.bottom = -34;
 sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.025;
 scene.add(sun);
+
+
+/* ============ 天空 / 遠山 / 雲（階段三） ============
+   漸層天穹 shader：地平線暖色與霧色銜接、太陽方向輝光；
+   做法參考查證的 sky dome 寫法（BackSide 球 + 依視線高度漸層 + fog:false）
+   https://www.skillsdirectory.com/skills/nicksonthc-threejs-ghibli-sky-clouds */
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { sunDir: { value: new THREE.Vector3(-26, 34, 14).normalize() } },
+  vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position);
+    vec4 mv = modelViewMatrix * vec4(position,1.0); gl_Position = projectionMatrix * mv; }`,
+  fragmentShader: `varying vec3 vDir; uniform vec3 sunDir;
+    void main(){
+      float h = clamp(vDir.y, -0.08, 1.0);
+      vec3 horizon = vec3(0.98, 0.72, 0.47);
+      vec3 mid     = vec3(0.94, 0.66, 0.51);
+      vec3 zenith  = vec3(0.40, 0.47, 0.68);
+      vec3 col = mix(horizon, mid, smoothstep(0.0, 0.22, h));
+      col = mix(col, zenith, smoothstep(0.12, 0.6, h));
+      float sunAmt = pow(max(dot(normalize(vDir), sunDir), 0.0), 18.0);
+      col += vec3(1.0, 0.72, 0.42) * sunAmt * 0.55;
+      float sunCore = pow(max(dot(normalize(vDir), sunDir), 0.0), 350.0);
+      col += vec3(1.0, 0.85, 0.6) * sunCore * 0.9;
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+const skyDome = new THREE.Mesh(new THREE.SphereGeometry(180, 32, 18), skyMat);
+skyDome.renderOrder = -10; scene.add(skyDome);
+
+/* 遠山剪影（霧中層次） */
+for (let i = 0; i < 12; i++) {
+  const a = i / 12 * Math.PI * 2 + (i % 3) * 0.13;
+  const r = 108 + (i % 4) * 10, h = 15 + ((i * 37) % 11);
+  const mt = new THREE.Mesh(new THREE.ConeGeometry(24 + (i % 3) * 8, h, 6),
+    new THREE.MeshStandardMaterial({ color: i % 2 ? 0x8a7396 : 0x77648c, roughness: 1, flatShading: true, fog: false }));
+  mt.position.set(Math.cos(a) * r, h / 2 - 1.5, Math.sin(a) * r);
+  mt.rotation.y = i * 1.7; scene.add(mt);
+  const cap = new THREE.Mesh(new THREE.ConeGeometry(5.2, h * 0.22, 6),
+    new THREE.MeshStandardMaterial({ color: 0xe9d9e2, roughness: 1, flatShading: true, fog: false }));
+  cap.position.set(mt.position.x, h * 0.9 - 1.5, mt.position.z); cap.rotation.y = mt.rotation.y;
+  scene.add(cap);
+}
+
+/* 雲：InstancedMesh 扁球雲團，一個 draw call；緩慢漂移 */
+const cloudGroup = new THREE.Group(); scene.add(cloudGroup);
+{
+  const puff = new THREE.SphereGeometry(1, 12, 9);
+  const cloudMat = new THREE.MeshStandardMaterial({
+    color: 0xfff1e2, roughness: 1, transparent: true, opacity: 0.72,
+    emissive: 0xe8b48e, emissiveIntensity: 0.22, fog: false });
+  const COUNT = 110;
+  const clouds = new THREE.InstancedMesh(puff, cloudMat, COUNT);
+  const dummy = new THREE.Object3D();
+  let idx = 0;
+  for (let c = 0; c < 16 && idx < COUNT; c++) {
+    const a = c / 16 * Math.PI * 2 + c * 0.37;
+    const r = 110 + (c % 5) * 14, cy = 42 + (c % 4) * 8;
+    const cx = Math.cos(a) * r, cz = Math.sin(a) * r, puffs = 5 + (c % 3);
+    for (let k = 0; k < puffs && idx < COUNT; k++, idx++) {
+      dummy.position.set(cx + (k - puffs / 2) * 4.6 + Math.sin(c * 9 + k) * 1.6,
+        cy + Math.sin(k * 2.1 + c) * 1.1, cz + Math.cos(c * 7 + k) * 2.4);
+      const sc = 3.4 + ((c * 13 + k * 7) % 5);
+      dummy.scale.set(sc * 1.5, sc * 0.52, sc);
+      dummy.rotation.y = a;
+      dummy.updateMatrix();
+      clouds.setMatrixAt(idx, dummy.matrix);
+    }
+  }
+  clouds.count = idx;
+  cloudGroup.add(clouds);
+}
+
+/* 光暈貼圖（便宜的 bloom 替代：additive sprite，查證見 docs/PROGRESS.md） */
+const glowTex = (() => {
+  const cv = document.createElement("canvas"); cv.width = cv.height = 128;
+  const ctx = cv.getContext("2d");
+  const grad = ctx.createRadialGradient(64, 64, 2, 64, 64, 64);
+  grad.addColorStop(0, "rgba(255,255,255,0.9)");
+  grad.addColorStop(0.35, "rgba(255,255,255,0.35)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(cv);
+})();
+function makeGlow(color, scale, opacity = 0.55) {
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: glowTex, color, transparent: true, opacity,
+    blending: THREE.AdditiveBlending, depthWrite: false }));
+  sp.scale.setScalar(scale);
+  return sp;
+}
 
 const M = (c, r=0.85) => new THREE.MeshStandardMaterial({ color:c, roughness:r, metalness:0.02 });
 /* 生成的 PBR 質感貼圖（assets/tex-*.jpg，邊緣已做無縫混合） */
@@ -148,7 +240,7 @@ function texMat(name, rx=1, ry=1, tint=0xffffff, rough=0.92){
   return new THREE.MeshStandardMaterial({ map:tex, color:tint, roughness:rough, metalness:0.02 });
 }
 const MAT = {
-  plaza: texMat("cobble", 9, 9, 0xd8c8ae),
+  plaza: texMat("cobble", 14, 14, 0xd8c8ae),
   stoneWall: texMat("stone", 4, 2, 0xcbb894),
   stoneTower: texMat("stone", 2, 5, 0xd8c4a0),
   stoneHouse: texMat("stone", 2, 1.4, 0xe8d8b8),
@@ -187,6 +279,7 @@ cyl(1.05, 0.7, 0.35, 0xa89c8c, 0, 2.1, 0, 20);
 const orb = new THREE.Mesh(new THREE.SphereGeometry(0.42, 20, 16),
   new THREE.MeshStandardMaterial({ color:0xf6d67c, emissive:0xcc942e, emissiveIntensity:0.9, roughness:0.3 }));
 orb.position.y = 2.62; orb.scale.setScalar(0.72); orb.castShadow = true; scene.add(orb);
+const orbGlow = makeGlow(0xffd98a, 2.4, 0.5); orbGlow.position.y = 2.62; scene.add(orbGlow);
 
 /* 噴泉水粒子 */
 const DROP_N = 260, dropPos = new Float32Array(DROP_N*3), dropVel = [];
@@ -271,6 +364,7 @@ for (const gx of [-1.48, 1.48]) for (const gy of [1.1, 2.4, 3.7]) {
   band.position.set(gx, gy, -22); gateGroup.add(band);
 }
 const gateGlow = new THREE.PointLight(0xffca7a, 0, 18); gateGlow.position.set(0, 3, -20); scene.add(gateGlow);
+const gateGlowSprite = makeGlow(0xffca7a, 7, 0.12); gateGlowSprite.position.set(0, 2.8, -21.4); scene.add(gateGlowSprite);
 
 /* 廣場石圈與旗幟 */
 for (const [rIn, rOut, c] of [[6.2,6.55,0xa08a68],[11.8,12.15,0xa08a68],[16.8,17.15,0x9a8262]]) {
@@ -282,11 +376,18 @@ for (const sx of [-5.6, 5.6]) {
   banner.castShadow = false;
   box(1.15, 0.5, 0.09, 0xf6d67c, sx, 6.05, -20.75).castShadow = false;
 }
-for (let i=0;i<70;i++){
-  const a = Math.random()*Math.PI*2, r = 21.6 + Math.random()*5;
-  const fl = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6),
-    M([0xff9db0,0xf6d67c,0xffffff,0xc49af2][i%4], 0.7));
-  fl.position.set(Math.cos(a)*r, 0.14, Math.sin(a)*r); scene.add(fl);
+{ /* 草地花點：InstancedMesh 一個 draw call */
+  const flowers = new THREE.InstancedMesh(new THREE.SphereGeometry(0.11, 8, 6),
+    new THREE.MeshStandardMaterial({ roughness: 0.7 }), 70);
+  const dummy = new THREE.Object3D(), col = new THREE.Color();
+  for (let i = 0; i < 70; i++) {
+    const a = Math.random() * Math.PI * 2, r = 21.6 + Math.random() * 5;
+    dummy.position.set(Math.cos(a) * r, 0.14, Math.sin(a) * r);
+    dummy.updateMatrix();
+    flowers.setMatrixAt(i, dummy.matrix);
+    flowers.setColorAt(i, col.set([0xff9db0, 0xf6d67c, 0xffffff, 0xc49af2][i % 4]));
+  }
+  scene.add(flowers);
 }
 /* 攤位 / 樹 / 燈 */
 function stall(x, z, ry, c){
@@ -308,20 +409,53 @@ function stall(x, z, ry, c){
 }
 stall(12.5, -5.5, -0.9, 0xc47a2a);       // 巴托攤位
 stall(13.5, 8.5, -2.2, 0xc25a7a);        // 米拉花店
+const fruitSpots = [];
 function tree(x, z, s=1){
-  cyl(0.22*s, 0.34*s, 1.9*s, 0x6e4a2a, x, 0.95*s, z);
-  for (const [ox,oy,oz,r] of [[0,3.1,0,1.55],[-0.9,2.4,0.3,1.05],[0.9,2.5,-0.3,1.1]]) {
-    const leaf = new THREE.Mesh(new THREE.SphereGeometry(r*s, 14, 12), M(0x5d8a3f, 1));
-    leaf.position.set(x+ox*s, oy*s, z+oz*s); leaf.castShadow = true; scene.add(leaf);
+  const trunkMat = M(0x6e4a2a, 0.95);
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16*s, 0.36*s, 2.2*s, 9), trunkMat);
+  trunk.position.set(x, 1.1*s, z); trunk.castShadow = true; scene.add(trunk);
+  for (let b = 0; b < 3; b++) {
+    const a = b / 3 * Math.PI * 2 + x;
+    const branch = new THREE.Mesh(new THREE.CylinderGeometry(0.05*s, 0.11*s, 1.5*s, 7), trunkMat);
+    branch.position.set(x + Math.cos(a)*0.5*s, 2.5*s, z + Math.sin(a)*0.5*s);
+    branch.rotation.set(Math.sin(a)*0.7, 0, -Math.cos(a)*0.7);
+    branch.castShadow = true; scene.add(branch);
+  }
+  const greens = [0x5d8a3f, 0x6d9a48, 0x7cab52, 0x649544];
+  const blobs = [[0,3.6,0,1.6],[-1.05,2.9,0.35,1.1],[1.05,3.0,-0.35,1.15],
+                 [-0.4,4.3,-0.5,1.0],[0.55,4.25,0.45,0.95],[0,2.75,0.85,0.85]];
+  blobs.forEach(([ox,oy,oz,r], i) => {
+    const leaf = new THREE.Mesh(new THREE.IcosahedronGeometry(r*s, 1),
+      new THREE.MeshStandardMaterial({ color: greens[(i + Math.abs(Math.round(x))) % 4],
+        roughness: 1, flatShading: true }));
+    leaf.position.set(x+ox*s, oy*s, z+oz*s);
+    leaf.scale.y = 0.88; leaf.rotation.set(i*1.3, i*2.1, 0);
+    leaf.castShadow = true; scene.add(leaf);
+  });
+  for (let f = 0; f < 7; f++) {
+    const a = f * 2.39 + x * 3, rr = (0.9 + (f % 3) * 0.45) * s;
+    fruitSpots.push([x + Math.cos(a)*rr, (2.9 + (f % 4) * 0.42)*s, z + Math.sin(a)*rr]);
   }
 }
 tree(-8,-13); tree(8,-13.5,1.15); tree(-16,10,1.2); tree(17,12); tree(-7,16,0.9); tree(7.5,16.5,1.05);
+{ /* 樹上果實/花點：一個 InstancedMesh */
+  const fruit = new THREE.InstancedMesh(new THREE.SphereGeometry(0.09, 8, 6),
+    new THREE.MeshStandardMaterial({ roughness: 0.6 }), fruitSpots.length);
+  const dummy = new THREE.Object3D(), col = new THREE.Color();
+  fruitSpots.forEach(([fx, fy, fz], i) => {
+    dummy.position.set(fx, fy, fz); dummy.updateMatrix();
+    fruit.setMatrixAt(i, dummy.matrix);
+    fruit.setColorAt(i, col.set([0xff9db0, 0xf6d67c, 0xd94a4a][i % 3]));
+  });
+  scene.add(fruit);
+}
 const lampLights = [];
 function lamp(x, z){
   cyl(0.07, 0.09, 3.1, 0x333a44, x, 1.55, z);
   const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10),
     new THREE.MeshStandardMaterial({ color:0xffd9a0, emissive:0xffb84d, emissiveIntensity:1.6 }));
   bulb.position.set(x, 3.25, z); scene.add(bulb);
+  const lg = makeGlow(0xffc478, 2.6, 0.5); lg.position.set(x, 3.25, z); scene.add(lg);
   const pt = new THREE.PointLight(0xffc478, 5, 11, 1.8); pt.position.set(x, 3.3, z);
   scene.add(pt); lampLights.push(pt);
 }
@@ -336,67 +470,15 @@ moteGeo.setAttribute("position", new THREE.BufferAttribute(motePos, 3));
 scene.add(new THREE.Points(moteGeo, new THREE.PointsMaterial({
   color:0xffe9b0, size:0.07, transparent:true, opacity:0.55 })));
 
-/* ============ 角色建模 ============ */
-function makePerson(color, hat){
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.36, 0.62, 6, 14), M(color, 0.8));
-  body.position.y = 0.85; body.castShadow = true; g.add(body);
-  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.07, 8, 20), M(0x4a3420));
-  belt.rotation.x = Math.PI/2; belt.position.y = 0.78; g.add(belt);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.31, 18, 14), M(0xf2c9a0, 0.65));
-  head.position.y = 1.68; head.castShadow = true; g.add(head);
-  for (const sx of [-0.11, 0.11]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 8), M(0x241c2e, 0.4));
-    eye.position.set(sx, 1.72, 0.28); g.add(eye);
-  }
-  const armL = new THREE.Group(), armR = new THREE.Group();
-  for (const [arm, sx] of [[armL,-0.46],[armR,0.46]]) {
-    const a = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.42, 4, 10), M(color, 0.8));
-    a.position.y = -0.32; a.castShadow = true; arm.add(a);
-    arm.position.set(sx, 1.28, 0); g.add(arm);
-  }
-  if (hat === "helm") {
-    const h = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.37, 0.42, 16), M(0x8a94a6, 0.35));
-    h.position.y = 1.95; h.castShadow = true; g.add(h);
-    const plume = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.34, 0.62), M(0xc23c3c));
-    plume.position.y = 2.28; g.add(plume);
-  } else if (hat === "bun") {
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.33, 16, 12), M(0xd8d3c8, 0.9));
-    hair.position.set(0, 1.78, -0.06); hair.scale.y = 0.82; g.add(hair);
-    const bun = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), M(0xd8d3c8, 0.9));
-    bun.position.set(0, 2.02, -0.2); g.add(bun);
-  } else if (hat === "cap") {
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.34, 16, 10, 0, Math.PI*2, 0, Math.PI/2.4), M(0x6e4a2a));
-    cap.position.y = 1.76; g.add(cap);
-    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.36, 0.05, 16), M(0x5a3c20));
-    brim.position.set(0, 1.84, 0.14); g.add(brim);
-  } else if (hat === "hood") {
-    const hood = new THREE.Mesh(new THREE.ConeGeometry(0.4, 0.62, 14), M(color, 0.9));
-    hood.position.set(0, 1.98, -0.05); hood.rotation.x = -0.18; hood.castShadow = true; g.add(hood);
-  } else if (hat === "hair") {
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.34, 16, 12), M(0x3a2a4a, 0.9));
-    hair.position.set(0, 1.78, -0.06); hair.scale.y = 0.85; g.add(hair);
-    const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.1, 8, 18), M(0xf2b84a, 0.8));
-    scarf.rotation.x = Math.PI/2; scarf.position.y = 1.42; g.add(scarf);
-  } else if (hat === "flower") {
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.34, 16, 12), M(0x7a4a2a, 0.9));
-    hair.position.set(0, 1.76, -0.07); hair.scale.y = 0.85; g.add(hair);
-    const fl = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), M(0xff9db0, 0.6));
-    fl.position.set(0.26, 1.95, 0.12); g.add(fl);
-  }
-  g.userData = { armL, armR, body, head };
-  return g;
-}
-
 /* 玩家 */
-const player = makePerson(0x2a7a8c, "hair");
+const player = makePerson(THREE, "player");
 scene.add(player);
 const PLAYER_START = new THREE.Vector3(0, 0, 15);
 player.position.copy(PLAYER_START);
 
 /* NPC 實體 */
 const npcs = NPC_DEFS.map(def => {
-  const mesh = makePerson(def.color, def.hat);
+  const mesh = makePerson(THREE, def.id);
   mesh.position.set(def.home[0], 0, def.home[1]);
   scene.add(mesh);
   const tag = document.createElement("div");
@@ -679,8 +761,9 @@ function animate(){
     if (dropPos[i*3+1] < 0.75) resetDrop(i);
   }
   dropGeo.attributes.position.needsUpdate = true;
-  orb.position.y = 2.62 + Math.sin(elapsed*2)*0.06;
+  orb.position.y = 2.62 + Math.sin(elapsed*2)*0.06; orbGlow.position.y = orb.position.y;
   water.rotation.z = elapsed*0.05;
+  cloudGroup.rotation.y = elapsed * 0.004;
 
   /* 鐘面指針跟著倒數走 */
   const frac = 1 - timeLeft/LOOP_SECONDS;
@@ -693,6 +776,8 @@ function animate(){
   const supportCount = KEY_NPCS.filter(id => supportsGate(state, id)).length;
   if (!won) gateGlow.intensity = supportCount * 4 + Math.sin(elapsed*2.4)*0.8;
   gateMat.emissiveIntensity = 0.05 + supportCount*0.07;
+  gateGlowSprite.material.opacity = 0.1 + supportCount * 0.13;
+  gateGlowSprite.scale.setScalar(6.5 + supportCount * 1.1 + Math.sin(elapsed*2.4)*0.3);
   if (won){
     gateL.position.x = Math.max(-4.4, gateL.position.x - dt*1.1);
     gateR.position.x = Math.min(4.4, gateR.position.x + dt*1.1);
@@ -783,7 +868,7 @@ function animate(){
       animatePerson(n.mesh, false, elapsed + n.phase, 0);
     }
     /* 名牌投影 */
-    tmpV.copy(n.mesh.position); tmpV.y = 2.55; tmpV.project(camera);
+    tmpV.copy(n.mesh.position); tmpV.y = 2.35; tmpV.project(camera);
     const visible = tmpV.z < 1 && playing;
     n.tag.style.display = visible ? "block" : "none";
     if (visible){
@@ -835,30 +920,6 @@ function faceToward(mesh, pos, dt){
   while (dy < -Math.PI) dy += Math.PI*2;
   mesh.rotation.y += dy * Math.min(1, dt*8);
 }
-function animatePerson(mesh, moving, t, speed, panic=false){
-  const u = mesh.userData;
-  if (panic){
-    u.armL.rotation.x = -2.6 + Math.sin(t*30)*0.12; // 雙手摀耳
-    u.armR.rotation.x = -2.6 - Math.sin(t*30)*0.12;
-    u.armL.rotation.z = 0.55; u.armR.rotation.z = -0.55;
-    mesh.position.y = Math.abs(Math.sin(t*17))*0.03;
-    u.body.rotation.x = 0.16;
-    return;
-  }
-  u.armL.rotation.z = 0; u.armR.rotation.z = 0;
-  if (moving){
-    const f = 4 + speed*1.15, swing = Math.sin(t*f)*0.62;
-    u.armL.rotation.x = swing; u.armR.rotation.x = -swing;
-    mesh.position.y = Math.abs(Math.sin(t*f))*0.09;
-    u.body.rotation.x = 0.07;
-  } else {
-    u.armL.rotation.x = Math.sin(t*1.7)*0.07;
-    u.armR.rotation.x = -Math.sin(t*1.7)*0.07;
-    mesh.position.y = Math.sin(t*1.7)*0.025;
-    u.body.rotation.x = 0;
-  }
-}
-
 /* ============ 啟動 ============ */
 addEventListener("resize", () => {
   camera.aspect = innerWidth/innerHeight;
@@ -930,7 +991,7 @@ $("btnSound").onclick = () => { audio.ensure(); audio.setMuted(!audio.muted); sy
 syncSoundBtn();
 
 /* 除錯掛鉤（QA 用，不影響遊玩） */
-window.__OMK = { get state(){ return state; }, player, npcs, THREE,
+window.__OMK = { get state(){ return state; }, player, npcs, THREE, renderer, scene, camera,
   start(){ $("btnStart").click(); },
   teleport(x, z){ player.position.set(x, 0, z); },
   setTime(s){ timeLeft = s; },
@@ -947,3 +1008,22 @@ if (qa && qa.startsWith("dialog:")) {
 if (qa === "gate") { $("btnStart").click(); player.position.set(0, 0, -18); }
 if (qa === "chronicle") { $("btnStart").click(); $("btnChronicle").click(); }
 if (qa && qa.startsWith("time:")) { $("btnStart").click(); timeLeft = LOOP_SECONDS - Number(qa.slice(5)); }
+
+if (qa === "cast") {
+  $("btnStart").click(); playing = false;
+  player.position.set(0, 0, 4); player.rotation.y = 0;
+  npcs.forEach((n, i) => {
+    const x = [-6.3, -4.2, -2.1, 2.1, 4.2, 6.3][i];
+    n.mesh.position.set(x, 0, 4); n.mesh.rotation.y = 0;
+  });
+  camPitch = 0.14; camDist = 14.5;
+}
+if (qa === "perf") {
+  $("btnStart").click();
+  renderer.render(scene, camera);
+  const info = renderer.info.render;
+  let meshes = 0; scene.traverse(o => { if (o.isMesh || o.isSprite || o.isPoints) meshes++; });
+  document.title = `PERF calls=${info.calls} triangles=${info.triangles} meshes=${meshes} ` +
+    `geometries=${renderer.info.memory.geometries} textures=${renderer.info.memory.textures} ` +
+    `programs=${renderer.info.programs.length}`;
+}

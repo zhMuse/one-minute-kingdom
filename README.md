@@ -11,6 +11,7 @@
 - 每輪廣場上有一顆蘋果與一朵花，只能帶一件
 - 米拉的話會傳到長老耳中；湯姆的八卦會傳給商人與守衛長
 - 每個人都有自己的日程：湯姆 20 秒衝過廣場、米拉會去找艾達聊天、柯爾在鐘響前發抖
+- 他們的表情也會記得你：騙過的人會瞪你，道歉後變成受傷，信任你的人會對你笑
 - 承諾了就要在這一分鐘內兌現，否則他會記得你失約；做錯事可以道歉——記憶不會消失，但門檻會降低
 - 右上角卷軸圖示可看「王國記憶編年史」：誰記得你做過什麼，一條一條寫著
 - 對話時時間暫停；記憶存在瀏覽器 localStorage，關掉分頁也不會忘
@@ -28,16 +29,20 @@ Three.js 已 vendored 在 `lib/`（MIT），不需網路、不需 build。
 ## 結構
 - `index.html` — UI 與樣式
 - `src/main.js` — Three.js 場景（天空/遠山/雲/建築）、輸入、對話、循環
-- `src/character.js` — 程序化角色建模（對照頭像的服裝配件、眨眼、步態）
+- `src/character.js` — 程序化角色建模（對照頭像的服裝配件、眨眼、步態、表情）
+- `src/expression.js` — 表情系統（純邏輯：記憶 → 眉/眼/嘴參數，可測試）
 - `src/memory.js` — NPC 記憶系統（純邏輯，可測試）
 - `src/schedule.js` — NPC 日程與定點事件（純邏輯，可測試）
 - `src/audio.js` — Web Audio 程序化音效（鐘聲/環境音，零音檔）
 - `assets/` — NPC 頭像、UI 圖示、場景質感貼圖（生成圖裁切）
-- `tests/` — `node tests/memory.test.mjs && node tests/schedule.test.mjs`
+- `tests/` — `node tests/memory.test.mjs && node tests/schedule.test.mjs && node tests/expression.test.mjs`
 - `docs/DESIGN.md` — 完整設計文件與分階段計畫
 - `docs/PROGRESS.md` — 開發進度與已知問題
 
 ## 狀態
+v0.4：建築細節（半木樑柱、百葉花箱、煙囪炊煙、鐘樓陽台、城門火把、廣場道具，
+instancing 只多 23 個 draw call）、表情隨記憶變化（被騙憤怒、道歉後受傷、信任溫暖）、
+對話 over-the-shoulder 鏡頭。效能實測 512 draw calls / 約 114k 三角形。
 v0.3：角色模型全面重做（服裝配件對照頭像、眨眼、腿部步態）、漸層天空與遠山雲團、
 多面體樹冠、光暈貼圖（便宜的 bloom 替代）、效能實測 489 draw calls / 約 90k 三角形。
 v0.2：NPC 日程、八卦/謊言事件鏈、記憶編年史、程序化音效、圖片 UI、質感貼圖。

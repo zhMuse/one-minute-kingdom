@@ -3,6 +3,7 @@
    做法參考查證：模組化服裝槽位（頭/軀幹/腿/配件分開掛在同一骨架樞紐上）
    https://gamecrew.ai/techniques/three/modular-wardrobe-body-masking
    ——本專案無骨骼動畫，改用樞紐 Group（肩/髖/頭）達成同樣的分槽效果。 */
+import { EXPRESSIONS, dampExpression } from "./expression.js";
 
 const matCache = new Map();
 function M(THREE, c, r = 0.85, extra = {}) {
@@ -102,18 +103,19 @@ export function makePerson(THREE, id) {
   const head = new THREE.Group(); head.position.y = 1.66; body.add(head);
   part(THREE, head, G(THREE, "sph", 0.29, 20, 16), skin, 0, 0.16, 0, 0.94, 1.05, 0.98);
   part(THREE, head, G(THREE, "sph", 0.16, 14, 10), skin, 0, -0.02, 0.1, 1.05, 0.8, 0.9); // 下巴/頰
-  const eyes = [];
+  const eyes = [], brows = [], blushes = [];
   for (const sx of [-0.105, 0.105]) {
-    const eye = part(THREE, head, G(THREE, "sph", 0.045, 10, 8), M(THREE, 0x241c2e, 0.35), sx, 0.2, 0.255, 0.85, 1.15, 0.6);
+    const eye = part(THREE, head, G(THREE, "sph", 0.052, 10, 8), M(THREE, 0x241c2e, 0.35), sx, 0.2, 0.255, 0.85, 1.15, 0.6);
     part(THREE, head, G(THREE, "sph", 0.014, 6, 6), M(THREE, 0xffffff, 0.3), sx + 0.015, 0.225, 0.285);
-    const brow = part(THREE, head, G(THREE, "box", 0.11, 0.025, 0.03), hairM, sx, 0.3, 0.26);
+    const brow = part(THREE, head, G(THREE, "box", 0.13, 0.036, 0.032), hairM, sx, 0.3, 0.26);
     brow.rotation.z = sx > 0 ? -0.12 : 0.12;
+    brow.userData.side = Math.sign(sx); // 表情：內側下壓/上抬方向相反
     part(THREE, head, G(THREE, "sph", 0.075, 10, 8), skin, sx * 2.55, 0.14, 0, 0.45, 0.8, 0.7); // 耳
-    part(THREE, head, G(THREE, "sph", 0.07, 10, 8), M(THREE, 0xf0a8a0, 0.8), sx * 1.55, 0.06, 0.21, 1, 0.65, 0.5); // 腮紅
-    eyes.push(eye);
+    const blush = part(THREE, head, G(THREE, "sph", 0.07, 10, 8), M(THREE, 0xf0a8a0, 0.8), sx * 1.55, 0.06, 0.21, 1, 0.65, 0.5); // 腮紅
+    eyes.push(eye); brows.push(brow); blushes.push(blush);
   }
   part(THREE, head, G(THREE, "sph", 0.05, 10, 8), skin, 0, 0.1, 0.29, 0.8, 1.1, 0.9);      // 鼻
-  const mouth = part(THREE, head, G(THREE, "tor", 0.055, 0.014, 6, 12, Math.PI * 0.8),
+  const mouth = part(THREE, head, G(THREE, "tor", 0.068, 0.019, 6, 14, Math.PI * 0.8),
     M(THREE, 0xa85a52, 0.6), 0, 0.015, 0.255);
   mouth.rotation.z = Math.PI * 1.1;
 
@@ -215,17 +217,50 @@ export function makePerson(THREE, id) {
     if (r < 0.14) o.castShadow = false;
   });
   g.scale.setScalar(s.h);
-  g.userData = { armL, armR, legs, body, head, eyes, cape, skirt,
-                 blinkSeed: Math.random() * 10, baseBodyX: body.rotation.x };
+  g.userData = { armL, armR, legs, body, head, eyes, brows, blushes, mouth, cape, skirt,
+                 blinkSeed: Math.random() * 10, baseBodyX: body.rotation.x,
+                 baseHeadX: head.rotation.x,
+                 face: null, faceTarget: null };
   return g;
 }
 
-export function animatePerson(mesh, moving, t, speed, panic = false) {
+/* 設定表情目標（expression.js 的參數組）；animatePerson 每幀平滑追趕。
+   第一次設定直接到位，避免開場從中性臉慢慢變臉。 */
+export function setExpression(mesh, expr) {
   const u = mesh.userData;
-  /* 眨眼：每 ~3.4 秒閉眼 0.12 秒 */
+  u.faceTarget = expr;
+  if (!u.face) u.face = { ...expr };
+}
+
+function applyFace(mesh, dt) {
+  const u = mesh.userData;
+  if (!u.face) u.face = { ...EXPRESSIONS.neutral };
+  if (u.faceTarget && dt > 0) u.face = dampExpression(u.face, u.faceTarget, dt);
+  const f = u.face;
+  for (const brow of u.brows) {
+    const side = brow.userData.side;
+    brow.rotation.z = -side * 0.12 + side * f.browAngle * 0.65;
+    brow.position.y = 0.3 + f.browHeight * 0.045;
+  }
+  /* 嘴：弧形 torus 以 scale.y 正負翻轉微笑/下垂，接近 0 時壓平；
+     位置隨曲率微調，避免下垂時嘴角穿進下巴。 */
+  const curve = f.mouthCurve;
+  u.mouth.scale.set(f.mouthWidth, Math.sign(curve || 1) * Math.max(0.18, Math.abs(curve)), 1);
+  u.mouth.position.y = -0.005 + curve * 0.018;
+  for (const b of u.blushes) {
+    const s = 0.25 + f.blush * 0.85;
+    b.scale.set(s, 0.65 * s, 0.5);
+  }
+  return f;
+}
+
+export function animatePerson(mesh, moving, t, speed, panic = false, dt = 1 / 60) {
+  const u = mesh.userData;
+  const face = applyFace(mesh, dt);
+  /* 眨眼：每 ~3.4 秒閉眼 0.12 秒；眼開合由表情參數決定（瞪大/眯眼） */
   const blinkPhase = (t + u.blinkSeed) % 3.4;
   const eyeScale = blinkPhase < 0.12 ? 0.12 : 1;
-  for (const e of u.eyes) e.scale.y = 1.15 * eyeScale;
+  for (const e of u.eyes) e.scale.y = 1.15 * eyeScale * face.eyeOpen;
 
   if (panic) {
     u.armL.rotation.x = -2.55 + Math.sin(t * 30) * 0.12;   // 雙手摀耳
@@ -238,7 +273,7 @@ export function animatePerson(mesh, moving, t, speed, panic = false) {
     return;
   }
   u.armL.rotation.z = -0.1; u.armR.rotation.z = 0.1;
-  u.head.rotation.x = 0;
+  u.head.rotation.x = u.baseHeadX;
   if (moving) {
     const f = 4 + speed * 1.15, swing = Math.sin(t * f);
     u.armL.rotation.x = swing * 0.62; u.armR.rotation.x = -swing * 0.62;
@@ -246,7 +281,7 @@ export function animatePerson(mesh, moving, t, speed, panic = false) {
     mesh.position.y = Math.abs(Math.cos(t * f)) * 0.07;
     u.body.rotation.x = u.baseBodyX + 0.07;
     u.body.rotation.z = Math.sin(t * f) * 0.035;
-    u.head.rotation.z = Math.sin(t * f) * -0.02;
+    u.head.rotation.z = face.headTilt + Math.sin(t * f) * -0.02;
   } else {
     const breathe = Math.sin(t * 1.7);
     u.armL.rotation.x = breathe * 0.07; u.armR.rotation.x = -breathe * 0.07;
@@ -255,6 +290,7 @@ export function animatePerson(mesh, moving, t, speed, panic = false) {
     u.body.rotation.x = u.baseBodyX;
     u.body.rotation.z = Math.sin(t * 0.6) * 0.012;
     u.head.rotation.y = Math.sin(t * 0.45) * 0.14;          // 待機張望
+    u.head.rotation.z = face.headTilt;
   }
   if (moving) u.head.rotation.y *= 0.8;
   if (u.cape) u.cape.rotation.x = (moving ? 0.32 : 0.06) + Math.sin(t * 2.3) * 0.05;

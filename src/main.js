@@ -2,7 +2,8 @@ import * as THREE from "three";
 import { freshState, migrateState, applyAction, settleLoop, supportsGate, gateReady, titleFor, KEY_NPCS } from "./memory.js";
 import { scheduleAt, LOOP_EVENTS } from "./schedule.js";
 import { GameAudio } from "./audio.js";
-import { makePerson, animatePerson } from "./character.js";
+import { makePerson, animatePerson, setExpression } from "./character.js";
+import { expressionForMemory } from "./expression.js";
 const audio = new GameAudio();
 
 /* ============ 存檔 ============ */
@@ -260,6 +261,63 @@ function cyl(rt,rb,h,c,x=0,y=0,z=0,seg=14){
   scene.add(m); return m;
 }
 
+/* ============ 建築細節（階段四）：重複零件收集後 InstancedMesh 一次畫完 ============
+   做法參考查證：同幾何+同材質的重複物用 instancing 壓 draw call
+   https://www.nassar-apps.com/articles/lod-and-instancing-scaling-3d-scenes
+   https://www.mysimulator.uk/content/tutorials/procedural-building-threejs-tutorial.html */
+const detailSets = { beam: [], trim: [], shutter: [], pane: [], chimney: [], flower: [],
+                     crate: [], barrel: [], hoop: [], sack: [], plank: [], cloth: [], finial: [] };
+const smokeOrigins = [];
+function pushDetail(set, x, y, z, sx, sy, sz, ry = 0, color = null, rx = 0, rz = 0) {
+  detailSets[set].push({ x, y, z, sx, sy, sz, ry, color, rx, rz });
+}
+/* 房屋本地座標 → 世界座標（房屋只有 Y 軸旋轉 + 等比縮放） */
+function houseDetail(set, hx, hz, ry, s, lx, ly, lz, sx, sy, sz, color = null, extraRy = 0) {
+  const cos = Math.cos(ry), sin = Math.sin(ry);
+  pushDetail(set,
+    hx + (lx * cos + lz * sin) * s, ly * s, hz + (-lx * sin + lz * cos) * s,
+    sx * s, sy * s, sz * s, ry + extraRy, color);
+}
+function buildDetails() {
+  const geos = {
+    box: new THREE.BoxGeometry(1, 1, 1),
+    sphere: new THREE.SphereGeometry(0.5, 10, 8),
+    cyl: new THREE.CylinderGeometry(0.5, 0.5, 1, 14),
+    hoop: new THREE.TorusGeometry(0.5, 0.045, 6, 18),
+  };
+  const defs = {
+    beam:    [geos.box, MAT.wood, true],
+    trim:    [geos.box, M(0xe6d3ac, 0.9), true],
+    shutter: [geos.box, M(0xffffff, 0.85), true],
+    pane:    [geos.box, new THREE.MeshStandardMaterial({ color: 0xffca7a, emissive: 0xdd942e, emissiveIntensity: 0.65, roughness: 0.4 }), false],
+    chimney: [geos.box, texMat("stone", 1, 1, 0xb8a888), true],
+    flower:  [geos.sphere, M(0xffffff, 0.7), false],
+    crate:   [geos.box, MAT.wood, true],
+    barrel:  [geos.cyl, MAT.wood, true],
+    hoop:    [geos.hoop, M(0x3a3f4a, 0.45), false],
+    sack:    [geos.sphere, M(0xffffff, 0.95), true],
+    plank:   [geos.box, MAT.wood, true],
+    cloth:   [geos.box, M(0xffffff, 0.95), false],
+    finial:  [geos.sphere, M(0xc49a2e, 0.35), false],
+  };
+  const dummy = new THREE.Object3D(), col = new THREE.Color();
+  for (const [name, items] of Object.entries(detailSets)) {
+    if (!items.length) continue;
+    const [geo, mat, shadow] = defs[name];
+    const inst = new THREE.InstancedMesh(geo, mat, items.length);
+    items.forEach((it, i) => {
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(it.rx, it.ry, it.rz);
+      dummy.scale.set(it.sx, it.sy, it.sz);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+      if (it.color !== null) inst.setColorAt(i, col.set(it.color));
+    });
+    inst.castShadow = shadow; inst.receiveShadow = true;
+    scene.add(inst);
+  }
+}
+
 /* 地面與廣場 */
 const ground = new THREE.Mesh(new THREE.CircleGeometry(60, 48), M(0x7d9a52, 1));
 ground.rotation.x = -Math.PI/2; ground.receiveShadow = true; scene.add(ground);
@@ -296,7 +354,8 @@ function resetDrop(i){
 }
 for (let i=0;i<DROP_N;i++){ resetDrop(i); dropPos[i*3+1] = 0.8 + Math.random()*2.2; }
 
-/* 房屋 */
+/* 房屋：本體 + 屋頂為獨立 mesh，木樑/窗框/百葉/煙囪等細節走 instancing */
+const SHUTTER_COLORS = [0x4a6e5a, 0x7a2a3a, 0x3f5a8a, 0x9a6a2a, 0x6e4a7a];
 function house(x, z, ry, wall=0xf0dfc0, roof=0xb5533c, s=1){
   const g = new THREE.Group();
   const body = new THREE.Mesh(new THREE.BoxGeometry(5*s, 3.6*s, 4.4*s),
@@ -307,11 +366,59 @@ function house(x, z, ry, wall=0xf0dfc0, roof=0xb5533c, s=1){
   roofM.position.y = 4.7*s; roofM.rotation.y = Math.PI/4; roofM.castShadow = true; g.add(roofM);
   const door = new THREE.Mesh(new THREE.BoxGeometry(0.95*s, 1.9*s, 0.12), MAT.wood);
   door.position.set(0, 0.95*s, 2.26*s); g.add(door);
-  for (const sx of [-1.5, 1.5]) {
-    const win = new THREE.Mesh(new THREE.BoxGeometry(0.85*s, 0.95*s, 0.1),
-      new THREE.MeshStandardMaterial({ color:0xffca7a, emissive:0xdd942e, emissiveIntensity:0.55 }));
-    win.position.set(sx*s, 2.1*s, 2.26*s); g.add(win);
+  const accent = SHUTTER_COLORS[Math.abs(Math.round(x * 3 + z)) % SHUTTER_COLORS.length];
+  const D = (set, lx, ly, lz, sx, sy, sz, color = null, extraRy = 0) =>
+    houseDetail(set, x, z, ry, s, lx, ly, lz, sx, sy, sz, color, extraRy);
+  /* 地基、角柱、橫樑（半木構造感） */
+  D("chimney", 0, 0.18, 0, 5.35, 0.36, 4.75);
+  for (const cx of [-2.48, 2.48]) for (const cz of [-2.18, 2.18])
+    D("beam", cx, 1.8, cz, 0.2, 3.6, 0.2);
+  for (const by of [0.55, 3.38]) {
+    D("beam", 0, by, 2.22, 5.05, 0.17, 0.1); D("beam", 0, by, -2.22, 5.05, 0.17, 0.1);
+    D("beam", 2.52, by, 0, 0.1, 0.17, 4.45); D("beam", -2.52, by, 0, 0.1, 0.17, 4.45);
   }
+  /* 屋簷板 */
+  D("plank", 0, 3.66, 2.48, 5.8, 0.14, 0.6); D("plank", 0, 3.66, -2.48, 5.8, 0.14, 0.6);
+  D("plank", 2.78, 3.66, 0, 0.6, 0.14, 5.1); D("plank", -2.78, 3.66, 0, 0.6, 0.14, 5.1);
+  /* 門框、門階、門板線、門把、門邊燈籠 */
+  D("trim", -0.58, 1.0, 2.28, 0.17, 2.05, 0.15); D("trim", 0.58, 1.0, 2.28, 0.17, 2.05, 0.15);
+  D("trim", 0, 2.1, 2.28, 1.35, 0.19, 0.15);
+  D("trim", 0, 0.09, 2.68, 1.55, 0.18, 0.8);
+  for (const px of [-0.24, 0.24]) D("beam", px, 0.95, 2.34, 0.05, 1.85, 0.04);
+  D("finial", 0.34, 1.0, 2.38, 0.11, 0.11, 0.11);
+  D("beam", 0.88, 2.38, 2.42, 0.06, 0.06, 0.5);
+  D("pane", 0.88, 2.14, 2.58, 0.24, 0.32, 0.24);
+  D("beam", 0.88, 2.34, 2.58, 0.34, 0.07, 0.34);
+  const lanternGlow = makeGlow(0xffc478, 1.15, 0.38);
+  lanternGlow.position.set(0.88 * s, 2.14 * s, 2.62 * s); g.add(lanternGlow);
+  /* 前窗：窗格、窗框、十字欞、百葉、花箱 */
+  for (const wx of [-1.5, 1.5]) {
+    D("trim", wx, 2.1, 2.23, 1.05, 1.15, 0.09);
+    D("pane", wx, 2.1, 2.27, 0.85, 0.95, 0.08);
+    D("beam", wx, 2.1, 2.32, 0.06, 0.95, 0.04);
+    D("beam", wx, 2.1, 2.32, 0.85, 0.06, 0.04);
+    for (const side of [-1, 1]) {
+      D("shutter", wx + side * 0.78, 2.1, 2.26, 0.44, 1.05, 0.07, accent);
+      D("beam", wx + side * 0.78, 2.42, 2.31, 0.4, 0.06, 0.03);
+      D("beam", wx + side * 0.78, 1.78, 2.31, 0.4, 0.06, 0.03);
+    }
+    D("beam", wx, 1.46, 2.42, 1.05, 0.2, 0.3);
+    for (let f = 0; f < 4; f++)
+      D("flower", wx - 0.36 + f * 0.24, 1.62, 2.42, 0.17, 0.17, 0.17,
+        [0xff9db0, 0xf6d67c, 0xffffff, 0xc49af2][f]);
+  }
+  /* 側窗 */
+  for (const side of [-1, 1]) {
+    D("trim", side * 2.52, 2.2, 0, 0.09, 1.1, 1.0);
+    D("pane", side * 2.56, 2.2, 0, 0.08, 0.9, 0.8);
+    D("beam", side * 2.6, 2.2, 0, 0.04, 0.9, 0.06);
+  }
+  /* 煙囪 + 屋頂尖飾；煙霧起點記下供粒子系統用 */
+  D("chimney", 1.45, 4.95, -0.7, 0.64, 1.8, 0.64);
+  D("trim", 1.45, 5.9, -0.7, 0.86, 0.18, 0.86);
+  D("finial", 0, 5.95, 0, 0.2, 0.2, 0.2);
+  const cos = Math.cos(ry), sin = Math.sin(ry);
+  smokeOrigins.push([x + (1.45 * cos - 0.7 * sin) * s, 6.05 * s, z + (-1.45 * sin - 0.7 * cos) * s]);
   g.position.set(x, 0, z); g.rotation.y = ry; scene.add(g);
   return g;
 }
@@ -338,6 +445,28 @@ house(-24,-20, 0.4, 0xe8d3ae, 0xb5533c, 1.25); house(24,-20,-0.4, 0xf2e4c4, 0x9a
     hand.position.y = len/2 - 0.12; pivot.add(hand); g.add(pivot);
     window.__clockHands.push(pivot);
   }
+  /* 階段四細節：角扶壁、逐層小窗、鐘室、陽台（重複零件走 instancing） */
+  const TD = (set, lx, ly, lz, sx, sy, sz) => houseDetail(set, -16, -19, 0.35, 1, lx, ly, lz, sx, sy, sz);
+  for (const cx of [-2.2, 2.2]) for (const cz of [-2.2, 2.2]) {
+    TD("chimney", cx, 3.25, cz, 0.85, 6.5, 0.85);
+    TD("trim", cx, 6.65, cz, 1.05, 0.35, 1.05);
+  }
+  for (const wy of [3.4, 6.8, 9.6]) {
+    TD("trim", 0, wy, 2.22, 0.95, 1.5, 0.12);
+    TD("pane", 0, wy, 2.27, 0.68, 1.24, 0.1);
+    TD("beam", 0, wy, 2.33, 0.68, 0.07, 0.05);
+  }
+  const bellArch = new THREE.Mesh(new THREE.BoxGeometry(1.7, 2.1, 0.14), M(0x2a2038, 1));
+  bellArch.position.set(0, 14.35, 2.22); g.add(bellArch);
+  const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.62, 0.95, 14),
+    M(0xc49a2e, 0.35));
+  bell.position.set(0, 14.3, 2.3); g.add(bell);
+  TD("trim", 0, 11.05, 0, 5.3, 0.28, 5.3);
+  for (let i = 0; i < 9; i++) TD("beam", -2.45 + i * 0.61, 11.55, 2.58, 0.09, 0.75, 0.09);
+  TD("beam", 0, 11.94, 2.58, 5.1, 0.09, 0.09);
+  TD("finial", 0, 19.45, 0, 0.6, 0.6, 0.6);
+  const towerDoor = new THREE.Mesh(new THREE.BoxGeometry(1.25, 2.5, 0.14), MAT.wood);
+  towerDoor.position.set(0, 1.25, 2.24); g.add(towerDoor);
   g.position.set(-16, 0, -19); g.rotation.y = 0.35; scene.add(g);
 })();
 
@@ -365,6 +494,21 @@ for (const gx of [-1.48, 1.48]) for (const gy of [1.1, 2.4, 3.7]) {
 }
 const gateGlow = new THREE.PointLight(0xffca7a, 0, 18); gateGlow.position.set(0, 3, -20); scene.add(gateGlow);
 const gateGlowSprite = makeGlow(0xffca7a, 7, 0.12); gateGlowSprite.position.set(0, 2.8, -21.4); scene.add(gateGlowSprite);
+
+/* 城門火把（火焰在主迴圈搖曳） */
+const torchFlames = [];
+for (const sx of [-3.6, 3.6]) {
+  pushDetail("beam", sx, 3.6, -20.7, 0.1, 1.1, 0.1, 0, null, 0.5);
+  pushDetail("barrel", sx, 4.15, -20.45, 0.44, 0.3, 0.44);
+  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.85, 10),
+    new THREE.MeshStandardMaterial({ color: 0xffa03c, emissive: 0xff7a1e, emissiveIntensity: 2.2, transparent: true, opacity: 0.92 }));
+  flame.position.set(sx, 4.65, -20.45); scene.add(flame);
+  const inner = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.5, 8),
+    new THREE.MeshStandardMaterial({ color: 0xffe9a0, emissive: 0xffd76a, emissiveIntensity: 2.6 }));
+  inner.position.set(sx, 4.55, -20.45); scene.add(inner);
+  const glow = makeGlow(0xffa03c, 2.6, 0.5); glow.position.set(sx, 4.6, -20.4); scene.add(glow);
+  torchFlames.push({ flame, inner, glow, seed: sx });
+}
 
 /* 廣場石圈與旗幟 */
 for (const [rIn, rOut, c] of [[6.2,6.55,0xa08a68],[11.8,12.15,0xa08a68],[16.8,17.15,0x9a8262]]) {
@@ -400,6 +544,15 @@ function stall(x, z, ry, c){
   }
   const canopy = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.12, 2.2), M(c));
   canopy.position.y = 2.55; canopy.rotation.z = 0.06; canopy.castShadow = true; g.add(canopy);
+  for (let i = 0; i < 6; i += 2) // 條紋棚：奶油色條紋（instancing）
+    houseDetail("cloth", x, z, ry, 1, -1.62 + i * 0.65, 2.63 - i * 0.02, 0, 0.62, 0.05, 2.24, 0xf2e4c4);
+  houseDetail("cloth", x, z, ry, 1, 0, 2.32, 1.1, 3.9, 0.34, 0.06, c); // 棚簷垂邊
+  for (const lx of [-1.5, 1.5]) { // 吊燈
+    const lampBall = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8),
+      new THREE.MeshStandardMaterial({ color: 0xffd9a0, emissive: 0xffb84d, emissiveIntensity: 1.5 }));
+    lampBall.position.set(lx, 2.12, 0.95); g.add(lampBall);
+    const lg = makeGlow(0xffc478, 1.0, 0.42); lg.position.copy(lampBall.position); g.add(lg);
+  }
   for (let i=0;i<5;i++){
     const goods = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8),
       M([0xd94a4a,0xf2a03c,0x7ab54a,0xc25a7a,0xf6d67c][i]));
@@ -409,6 +562,82 @@ function stall(x, z, ry, c){
 }
 stall(12.5, -5.5, -0.9, 0xc47a2a);       // 巴托攤位
 stall(13.5, 8.5, -2.2, 0xc25a7a);        // 米拉花店
+
+/* 廣場道具（階段四）：木桶/板條箱/麻袋/長椅/晾衣繩/手推車，全部走 instancing，
+   位置避開 NPC 日程路線（見 src/schedule.js） */
+function barrelAt(x, z, s = 1) {
+  pushDetail("barrel", x, 0.45 * s, z, 0.78 * s, 0.9 * s, 0.78 * s);
+  for (const hy of [0.16, 0.74]) pushDetail("hoop", x, hy * s, z, 0.82 * s, 0.82 * s, 0.82 * s, 0, null, Math.PI / 2);
+}
+function crateAt(x, z, ry, s = 1, y = null) {
+  pushDetail("crate", x, y ?? 0.42 * s, z, 0.84 * s, 0.84 * s, 0.84 * s, ry);
+  pushDetail("beam", x, (y ?? 0.42 * s) + 0.43 * s, z, 0.9 * s, 0.07 * s, 0.9 * s, ry);
+}
+function sackAt(x, z, color) {
+  pushDetail("sack", x, 0.34, z, 0.85, 0.78, 0.85, 0, color);
+  pushDetail("sack", x, 0.72, z, 0.42, 0.34, 0.42, 0, color);
+}
+barrelAt(15.2, -7.6); barrelAt(16.1, -6.7, 0.88); crateAt(15.6, -8.6, 0.4);   // 巴托攤後
+crateAt(15.4, 2.8, 0.25); crateAt(15.35, 2.75, -0.15, 0.8, 1.18); barrelAt(16.4, 3.6, 0.9); // 搬貨區
+barrelAt(15.8, 10.8); crateAt(14.9, 11.7, -0.5, 0.9); sackAt(16.6, 9.9, 0xcbb691); // 米拉花店旁
+barrelAt(-14.8, -2.6); crateAt(-15.7, -1.6, 0.7, 0.9); sackAt(-14.2, -1.4, 0xb8a888); // 艾達家旁
+barrelAt(-15.5, 9.2, 0.92); crateAt(-16.3, 10.1, 0.2);                        // 柯爾家旁
+sackAt(8.6, -19.2, 0xcbb691); sackAt(9.5, -18.6, 0xa89c7a); barrelAt(10.4, -19.3, 0.9); // 城門邊
+for (const [bx, bz, bry] of [[-12.5, 13.8, 0.7], [13.2, -13.5, -0.8], [-16.5, -13.8, 0.5]]) {
+  pushDetail("plank", bx, 0.52, bz, 2.3, 0.1, 0.55, bry);                    // 長椅面
+  pushDetail("plank", bx - Math.sin(bry) * 0.3, 0.95, bz - Math.cos(bry) * 0.3, 2.3, 0.42, 0.08, bry); // 椅背
+  for (const off of [-0.95, 0.95])
+    pushDetail("beam", bx + Math.cos(bry) * off, 0.26, bz - Math.sin(bry) * off, 0.14, 0.52, 0.5, bry);
+}
+{ /* 晾衣繩：兩根竿 + 繩 + 衣物 */
+  const [ax, az, bx2, bz2] = [-15.5, 16.5, -11.5, 17.8];
+  for (const [px, pz] of [[ax, az], [bx2, bz2]])
+    pushDetail("beam", px, 1.5, pz, 0.12, 3.0, 0.12);
+  const ry = Math.atan2(bx2 - ax, bz2 - az);
+  pushDetail("beam", (ax + bx2) / 2, 2.92, (az + bz2) / 2, 0.035, 0.035,
+    Math.hypot(bx2 - ax, bz2 - az), ry);
+  const clothColors = [0xf2e4c4, 0xc25a7a, 0x7ab5c9, 0xf6d67c, 0x9ac98a];
+  for (let i = 0; i < 5; i++) {
+    const t = 0.14 + i * 0.18;
+    pushDetail("cloth", ax + (bx2 - ax) * t, 2.35, az + (bz2 - az) * t,
+      0.62, 1.05, 0.05, ry + Math.PI / 2, clothColors[i]);
+  }
+}
+{ /* 手推車（城門東側） */
+  const cx = 7.2, cz = -19.4, ry = 0.35;
+  pushDetail("plank", cx, 0.78, cz, 2.4, 0.14, 1.35, ry);
+  for (const side of [-0.62, 0.62])
+    pushDetail("plank", cx + Math.sin(ry) * side, 1.05, cz + Math.cos(ry) * side, 2.4, 0.5, 0.09, ry);
+  for (const side of [-0.78, 0.78])
+    pushDetail("hoop", cx + Math.sin(ry) * side, 0.55, cz + Math.cos(ry) * side,
+      1.1, 1.1, 1.1, ry, null, 0, 0);
+  sackAt(cx - 0.4, cz, 0xcbb691); crateAt(cx + 0.55, cz - 0.1, ry + 0.2, 0.75, 1.15);
+}
+buildDetails();
+
+/* 煙囪炊煙：每戶一縷，緩升 + 風偏，軟圓貼圖 */
+const SMOKE_PER = 11, SMOKE_N = smokeOrigins.length * SMOKE_PER;
+const smokePos = new Float32Array(SMOKE_N * 3), smokeAge = new Float32Array(SMOKE_N);
+for (let i = 0; i < SMOKE_N; i++) smokeAge[i] = Math.random();
+const smokeGeo = new THREE.BufferGeometry();
+smokeGeo.setAttribute("position", new THREE.BufferAttribute(smokePos, 3));
+const smoke = new THREE.Points(smokeGeo, new THREE.PointsMaterial({
+  map: glowTex, color: 0xe9ded0, size: 1.5, transparent: true, opacity: 0.3,
+  depthWrite: false }));
+smoke.frustumCulled = false;
+scene.add(smoke);
+function updateSmoke(dt) {
+  for (let i = 0; i < SMOKE_N; i++) {
+    smokeAge[i] += dt * 0.14;
+    if (smokeAge[i] > 1) smokeAge[i] -= 1;
+    const [ox, oy, oz] = smokeOrigins[Math.floor(i / SMOKE_PER)];
+    const a = smokeAge[i];
+    smokePos[i * 3] = ox + a * 2.6 + Math.sin(a * 9 + i) * 0.22;
+    smokePos[i * 3 + 1] = oy + a * 3.4;
+    smokePos[i * 3 + 2] = oz + a * 0.9 + Math.cos(a * 7 + i) * 0.18;
+  }
+  smokeGeo.attributes.position.needsUpdate = true;
+}
 const fruitSpots = [];
 function tree(x, z, s=1){
   const trunkMat = M(0x6e4a2a, 0.95);
@@ -611,8 +840,16 @@ function interact(){
 }
 
 let dialogNpc = null;
+let dialogCamSide = 1; // 對話鏡頭站哪一邊：開對話時依當下鏡頭選定，整段不跨線（180 度規則）
 function openDialog(npc){
   dialogNpc = npc; dialogOpen = true;
+  const dx = npc.mesh.position.x - player.position.x;
+  const dz = npc.mesh.position.z - player.position.z;
+  const len = Math.hypot(dx, dz) || 1;
+  const px = -dz / len, pz = dx / len; // 兩人連線的垂線
+  const camSide = (camera.position.x - player.position.x) * px +
+                  (camera.position.z - player.position.z) * pz;
+  dialogCamSide = camSide >= 0 ? 1 : -1;
   const id = npc.def.id;
   const firstWords = greeting(id);
   if (!doneThisLoop.has(id + ":meet")) {
@@ -764,6 +1001,14 @@ function animate(){
   orb.position.y = 2.62 + Math.sin(elapsed*2)*0.06; orbGlow.position.y = orb.position.y;
   water.rotation.z = elapsed*0.05;
   cloudGroup.rotation.y = elapsed * 0.004;
+  updateSmoke(dt);
+  for (const t of torchFlames) {
+    const flicker = 1 + Math.sin(elapsed * 11 + t.seed * 7) * 0.14 + Math.sin(elapsed * 23 + t.seed) * 0.08;
+    t.flame.scale.set(1 / flicker, flicker, 1 / flicker);
+    t.flame.rotation.z = Math.sin(elapsed * 7 + t.seed) * 0.09;
+    t.inner.scale.set(1, flicker, 1);
+    t.glow.material.opacity = 0.42 + flicker * 0.1;
+  }
 
   /* 鐘面指針跟著倒數走 */
   const frac = 1 - timeLeft/LOOP_SECONDS;
@@ -829,7 +1074,7 @@ function animate(){
     player.position.z = Math.max(player.position.z, -20.4);
     const fr = Math.hypot(player.position.x, player.position.z);
     if (fr < 3.9 && fr > 0.001){ player.position.x *= 3.9/fr; player.position.z *= 3.9/fr; }
-    animatePerson(player, moving, elapsed, speed);
+    animatePerson(player, moving, elapsed, speed, false, dt);
 
     /* 拾取 */
     if (!carrying) for (const p of pickups){
@@ -840,15 +1085,19 @@ function animate(){
       }
     }
   } else {
-    animatePerson(player, false, elapsed, 0);
+    animatePerson(player, false, elapsed, 0, false, dt);
   }
 
   /* NPC 巡邏（對話中站定面向玩家） */
   for (const n of npcs){
     const m = state.npcs[n.def.id];
+    /* 表情隨記憶：柯爾慌張時強制恐懼臉，其餘依記憶分層 */
+    setExpression(n.mesh, (n.def.id === "cole" && n.panic)
+      ? expressionForMemory({ flags: { met: true }, fear: 5 })
+      : expressionForMemory(m, KEY_NPCS.includes(n.def.id) && supportsGate(state, n.def.id)));
     if (dialogOpen && dialogNpc === n){
       faceToward(n.mesh, player.position, dt);
-      animatePerson(n.mesh, false, elapsed + n.phase, 0);
+      animatePerson(n.mesh, false, elapsed + n.phase, 0, false, dt);
     } else if (playing){
       // 日程驅動：位置由循環秒數決定（對話暫停時間，日程自然凍結）
       const sched = scheduleAt(n.def.id, LOOP_SECONDS - timeLeft);
@@ -862,10 +1111,10 @@ function animate(){
       } else if (n.def.id === "cole" && sched.panic) {
         faceToward(n.mesh, tmpV.set(-16, 0, -19), dt); // 盯著鐘樓
       }
-      animatePerson(n.mesh, n.moving, elapsed + n.phase, Math.max(sched.speed, 1.2), n.panic);
+      animatePerson(n.mesh, n.moving, elapsed + n.phase, Math.max(sched.speed, 1.2), n.panic, dt);
       if (n.panic) n.mesh.position.x += Math.sin(elapsed * 34) * 0.035; // 發抖
     } else {
-      animatePerson(n.mesh, false, elapsed + n.phase, 0);
+      animatePerson(n.mesh, false, elapsed + n.phase, 0, false, dt);
     }
     /* 名牌投影 */
     tmpV.copy(n.mesh.position); tmpV.y = 2.35; tmpV.project(camera);
@@ -897,13 +1146,22 @@ function animate(){
     hint.textContent = isTouch ? `點「互動」與${nearNpc.def.name}說話` : `按 E 與${nearNpc.def.name}說話`;
   } else hint.style.display = "none";
 
-  /* 鏡頭跟隨 */
-  const camTarget = tmpV.set(
-    player.position.x + Math.sin(camYaw)*Math.cos(camPitch)*camDist,
-    player.position.y + Math.sin(camPitch)*camDist + 1.2,
-    player.position.z + Math.cos(camYaw)*Math.cos(camPitch)*camDist);
-  camera.position.lerp(camTarget, Math.min(1, dt*5));
-  camera.lookAt(player.position.x, player.position.y + 1.7, player.position.z);
+  /* 鏡頭跟隨；對話時推近到玩家肩後看 NPC（over-the-shoulder），
+     側邊在開對話時選定不跨線，構圖把 NPC 放在對話框上方。
+     做法參考查證：https://www.shardsofstone.com/blog/cutscene-camera-180-degree-rule */
+  if (dialogOpen && dialogNpc) {
+    faceToward(player, dialogNpc.mesh.position, dt);
+    const shot = dialogShot();
+    camera.position.lerp(shot.pos, Math.min(1, dt * 3.2));
+    camera.lookAt(shot.look);
+  } else {
+    const camTarget = tmpV.set(
+      player.position.x + Math.sin(camYaw)*Math.cos(camPitch)*camDist,
+      player.position.y + Math.sin(camPitch)*camDist + 1.2,
+      player.position.z + Math.cos(camYaw)*Math.cos(camPitch)*camDist);
+    camera.position.lerp(camTarget, Math.min(1, dt*5));
+    camera.lookAt(player.position.x, player.position.y + 1.7, player.position.z);
+  }
 
   if (playing) refreshTimerOnly();
   renderer.render(scene, camera);
@@ -912,6 +1170,21 @@ let lastShownSecond = -1;
 function refreshTimerOnly(){
   const s = Math.ceil(timeLeft);
   if (s !== lastShownSecond){ lastShownSecond = s; refreshHUD(); }
+}
+/* 對話鏡頭構圖：玩家肩後、NPC 在對話框上方（看向腰部高度，臉落在上半） */
+const _shotPos = new THREE.Vector3(), _shotLook = new THREE.Vector3();
+function dialogShot(){
+  const npcPos = dialogNpc.mesh.position;
+  let dx = npcPos.x - player.position.x, dz = npcPos.z - player.position.z;
+  const len = Math.hypot(dx, dz) || 1; dx /= len; dz /= len;
+  const px = -dz * dialogCamSide, pz = dx * dialogCamSide;
+  const portrait = innerHeight > innerWidth;
+  const back = Math.max(portrait ? 6.2 : 5.0, len + (portrait ? 4.2 : 3.2));
+  const side = portrait ? 2.6 : 1.9;
+  _shotPos.set(player.position.x - dx * back + px * side, 2.45,
+               player.position.z - dz * back + pz * side);
+  _shotLook.set(npcPos.x - px * 0.3, 0.95, npcPos.z - pz * 0.3);
+  return { pos: _shotPos, look: _shotLook };
 }
 function faceToward(mesh, pos, dt){
   const targetYaw = Math.atan2(pos.x - mesh.position.x, pos.z - mesh.position.z);
@@ -1003,7 +1276,8 @@ if (qa === "start") { $("btnStart").click(); }
 if (qa && qa.startsWith("dialog:")) {
   $("btnStart").click();
   const n = npcs.find(x => x.def.id === qa.slice(7));
-  if (n) { player.position.set(n.mesh.position.x, 0, n.mesh.position.z + 2); openDialog(n); }
+  if (n) { player.position.set(n.mesh.position.x, 0, n.mesh.position.z + 2); openDialog(n);
+           camera.position.copy(dialogShot().pos); } // QA 直接跳到最終構圖（真實遊玩是平滑推近）
 }
 if (qa === "gate") { $("btnStart").click(); player.position.set(0, 0, -18); }
 if (qa === "chronicle") { $("btnStart").click(); $("btnChronicle").click(); }
@@ -1017,6 +1291,21 @@ if (qa === "cast") {
     n.mesh.position.set(x, 0, 4); n.mesh.rotation.y = 0;
   });
   camPitch = 0.14; camDist = 14.5;
+}
+if (qa === "faces") {
+  // 表情定裝照：六人各一種記憶狀態（憤怒/信任/溫暖/恐懼/好奇/受傷）
+  $("btnStart").click(); playing = false;
+  Object.assign(state.npcs.roland.flags, { met: true, caughtLie: true });
+  state.npcs.ada.trust = 4; state.npcs.ada.flags.met = true;
+  state.npcs.barto.trust = 2; state.npcs.barto.flags.met = true;
+  state.npcs.cole.fear = 3; state.npcs.cole.flags.met = true;
+  Object.assign(state.npcs.tom.flags, { met: true, brokePromise: true });
+  player.position.set(0, 0, 4); player.rotation.y = 0;
+  npcs.forEach((n, i) => {
+    const x = [-4.05, -2.7, -1.35, 1.35, 2.7, 4.05][i];
+    n.mesh.position.set(x, 0, 4); n.mesh.rotation.y = 0;
+  });
+  camPitch = 0.06; camDist = 6.2;
 }
 if (qa === "perf") {
   $("btnStart").click();

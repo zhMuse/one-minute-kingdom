@@ -4,6 +4,8 @@ import { scheduleAt, LOOP_EVENTS } from "./schedule.js";
 import { GameAudio } from "./audio.js";
 import { makePerson, animatePerson, setExpression } from "./character.js";
 import { expressionForMemory } from "./expression.js";
+import { circle as colCircle, box as colBox, moveWithCollision, penetration, PLAYER_RADIUS } from "./collision.js";
+import { currentStep, tutorialEvent, skipTutorial, tutorialComplete } from "./tutorial.js";
 const audio = new GameAudio();
 
 /* ============ 存檔 ============ */
@@ -267,6 +269,9 @@ function cyl(rt,rb,h,c,x=0,y=0,z=0,seg=14){
    https://www.mysimulator.uk/content/tutorials/procedural-building-threejs-tutorial.html */
 const detailSets = { beam: [], trim: [], shutter: [], pane: [], chimney: [], flower: [],
                      crate: [], barrel: [], hoop: [], sack: [], plank: [], cloth: [], finial: [] };
+/* 碰撞體（階段五）：建場景時順手登記，玩家移動時解算（src/collision.js）。
+   NPC 由日程驅動、路線已避開道具，不參與碰撞。 */
+const colliders = [];
 const smokeOrigins = [];
 function pushDetail(set, x, y, z, sx, sy, sz, ry = 0, color = null, rx = 0, rz = 0) {
   detailSets[set].push({ x, y, z, sx, sy, sz, ry, color, rx, rz });
@@ -328,6 +333,7 @@ ring.rotation.x = -Math.PI/2; ring.position.y = 0.035; ring.receiveShadow = true
 const path = box(5, 0.04, 14, texMat("cobble", 2, 6, 0xe2d2b2), 0, 0.03, -16); path.castShadow = false;
 
 /* 噴泉 */
+colliders.push(colCircle(0, 0, 3.4));
 cyl(3.1, 3.4, 0.8, texMat("stone", 5, 1, 0xb8aa94), 0, 0.4, 0, 24);
 const water = new THREE.Mesh(new THREE.CircleGeometry(2.85, 32),
   new THREE.MeshStandardMaterial({ color:0x3f8ab5, roughness:0.15, metalness:0.1, transparent:true, opacity:0.88 }));
@@ -357,6 +363,7 @@ for (let i=0;i<DROP_N;i++){ resetDrop(i); dropPos[i*3+1] = 0.8 + Math.random()*2
 /* 房屋：本體 + 屋頂為獨立 mesh，木樑/窗框/百葉/煙囪等細節走 instancing */
 const SHUTTER_COLORS = [0x4a6e5a, 0x7a2a3a, 0x3f5a8a, 0x9a6a2a, 0x6e4a7a];
 function house(x, z, ry, wall=0xf0dfc0, roof=0xb5533c, s=1){
+  colliders.push(colBox(x, z, 2.5 * s, 2.2 * s, ry));
   const g = new THREE.Group();
   const body = new THREE.Mesh(new THREE.BoxGeometry(5*s, 3.6*s, 4.4*s),
     wall === 0xf0dfc0 || wall === 0xf2e4c4 ? MAT.stoneHouse : texMat("stone", 2, 1.4, wall));
@@ -428,6 +435,7 @@ house(-24,-20, 0.4, 0xe8d3ae, 0xb5533c, 1.25); house(24,-20,-0.4, 0xf2e4c4, 0x9a
 
 /* 鐘樓 */
 (function clockTower(){
+  colliders.push(colBox(-16, -19, 2.2, 2.2, 0.35));
   const g = new THREE.Group();
   const tower = new THREE.Mesh(new THREE.BoxGeometry(4.4, 15, 4.4), MAT.stoneTower);
   tower.position.y = 7.5; tower.castShadow = tower.receiveShadow = true; g.add(tower);
@@ -471,6 +479,8 @@ house(-24,-20, 0.4, 0xe8d3ae, 0xb5533c, 1.25); house(24,-20,-0.4, 0xf2e4c4, 0x9a
 })();
 
 /* 城牆與城門（北） */
+colliders.push(colBox(-10.5, -22, 7.5, 1.1), colBox(10.5, -22, 7.5, 1.1),
+               colBox(0, -22, 2.95, 0.35), colCircle(-4.1, -22, 1.7), colCircle(4.1, -22, 1.7));
 box(15, 7, 2.2, MAT.stoneWall, -10.5, 3.5, -22);
 box(15, 7, 2.2, MAT.stoneWall, 10.5, 3.5, -22);
 box(6.6, 2.2, 2.2, texMat("stone", 2, 1, 0xcbb894), 0, 5.9, -22);
@@ -535,6 +545,7 @@ for (const sx of [-5.6, 5.6]) {
 }
 /* 攤位 / 樹 / 燈 */
 function stall(x, z, ry, c){
+  colliders.push(colBox(x, z, 1.7, 0.8, ry));
   const g = new THREE.Group();
   const counter = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.05, 1.6), MAT.wood);
   counter.position.y = 0.55; counter.castShadow = counter.receiveShadow = true; g.add(counter);
@@ -566,14 +577,17 @@ stall(13.5, 8.5, -2.2, 0xc25a7a);        // 米拉花店
 /* 廣場道具（階段四）：木桶/板條箱/麻袋/長椅/晾衣繩/手推車，全部走 instancing，
    位置避開 NPC 日程路線（見 src/schedule.js） */
 function barrelAt(x, z, s = 1) {
+  colliders.push(colCircle(x, z, 0.39 * s));
   pushDetail("barrel", x, 0.45 * s, z, 0.78 * s, 0.9 * s, 0.78 * s);
   for (const hy of [0.16, 0.74]) pushDetail("hoop", x, hy * s, z, 0.82 * s, 0.82 * s, 0.82 * s, 0, null, Math.PI / 2);
 }
 function crateAt(x, z, ry, s = 1, y = null) {
+  colliders.push(colBox(x, z, 0.42 * s, 0.42 * s, ry));
   pushDetail("crate", x, y ?? 0.42 * s, z, 0.84 * s, 0.84 * s, 0.84 * s, ry);
   pushDetail("beam", x, (y ?? 0.42 * s) + 0.43 * s, z, 0.9 * s, 0.07 * s, 0.9 * s, ry);
 }
 function sackAt(x, z, color) {
+  colliders.push(colCircle(x, z, 0.42));
   pushDetail("sack", x, 0.34, z, 0.85, 0.78, 0.85, 0, color);
   pushDetail("sack", x, 0.72, z, 0.42, 0.34, 0.42, 0, color);
 }
@@ -584,6 +598,7 @@ barrelAt(-14.8, -2.6); crateAt(-15.7, -1.6, 0.7, 0.9); sackAt(-14.2, -1.4, 0xb8a
 barrelAt(-15.5, 9.2, 0.92); crateAt(-16.3, 10.1, 0.2);                        // 柯爾家旁
 sackAt(8.6, -19.2, 0xcbb691); sackAt(9.5, -18.6, 0xa89c7a); barrelAt(10.4, -19.3, 0.9); // 城門邊
 for (const [bx, bz, bry] of [[-12.5, 13.8, 0.7], [13.2, -13.5, -0.8], [-16.5, -13.8, 0.5]]) {
+  colliders.push(colBox(bx, bz, 1.15, 0.32, bry));
   pushDetail("plank", bx, 0.52, bz, 2.3, 0.1, 0.55, bry);                    // 長椅面
   pushDetail("plank", bx - Math.sin(bry) * 0.3, 0.95, bz - Math.cos(bry) * 0.3, 2.3, 0.42, 0.08, bry); // 椅背
   for (const off of [-0.95, 0.95])
@@ -591,8 +606,10 @@ for (const [bx, bz, bry] of [[-12.5, 13.8, 0.7], [13.2, -13.5, -0.8], [-16.5, -1
 }
 { /* 晾衣繩：兩根竿 + 繩 + 衣物 */
   const [ax, az, bx2, bz2] = [-15.5, 16.5, -11.5, 17.8];
-  for (const [px, pz] of [[ax, az], [bx2, bz2]])
+  for (const [px, pz] of [[ax, az], [bx2, bz2]]) {
+    colliders.push(colCircle(px, pz, 0.12));
     pushDetail("beam", px, 1.5, pz, 0.12, 3.0, 0.12);
+  }
   const ry = Math.atan2(bx2 - ax, bz2 - az);
   pushDetail("beam", (ax + bx2) / 2, 2.92, (az + bz2) / 2, 0.035, 0.035,
     Math.hypot(bx2 - ax, bz2 - az), ry);
@@ -605,6 +622,7 @@ for (const [bx, bz, bry] of [[-12.5, 13.8, 0.7], [13.2, -13.5, -0.8], [-16.5, -1
 }
 { /* 手推車（城門東側） */
   const cx = 7.2, cz = -19.4, ry = 0.35;
+  colliders.push(colBox(cx, cz, 1.2, 0.68, ry));
   pushDetail("plank", cx, 0.78, cz, 2.4, 0.14, 1.35, ry);
   for (const side of [-0.62, 0.62])
     pushDetail("plank", cx + Math.sin(ry) * side, 1.05, cz + Math.cos(ry) * side, 2.4, 0.5, 0.09, ry);
@@ -640,6 +658,7 @@ function updateSmoke(dt) {
 }
 const fruitSpots = [];
 function tree(x, z, s=1){
+  colliders.push(colCircle(x, z, 0.36 * s));
   const trunkMat = M(0x6e4a2a, 0.95);
   const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16*s, 0.36*s, 2.2*s, 9), trunkMat);
   trunk.position.set(x, 1.1*s, z); trunk.castShadow = true; scene.add(trunk);
@@ -680,6 +699,7 @@ tree(-8,-13); tree(8,-13.5,1.15); tree(-16,10,1.2); tree(17,12); tree(-7,16,0.9)
 }
 const lampLights = [];
 function lamp(x, z){
+  colliders.push(colCircle(x, z, 0.16));
   cyl(0.07, 0.09, 3.1, 0x333a44, x, 1.55, z);
   const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10),
     new THREE.MeshStandardMaterial({ color:0xffd9a0, emissive:0xffb84d, emissiveIntensity:1.6 }));
@@ -752,6 +772,7 @@ let warnedThisLoop = false, bellWarned = false;
 const firedEvents = new Set();
 const doneThisLoop = new Set(); // `${npcId}:${action}` 防一輪內刷
 let nearNpc = null, nearGate = false;
+let movedDistance = 0; // 新手引導「移動」步用
 
 const $ = id => document.getElementById(id);
 const isTouch = matchMedia("(pointer: coarse)").matches;
@@ -760,6 +781,78 @@ if (isTouch) document.body.classList.add("touch");
 function toast(msg, ms=2600){
   const t = $("toast"); t.textContent = msg; t.style.display = "block";
   clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", ms);
+}
+
+/* ============ 新手引導（階段五）：一次一個目標 + 場景光標 ============ */
+const TUT_DONE_TEXT = {
+  move: "很好——王國雖小，每一步他們都看在眼裡",
+  talk: "他記住你的臉了。下一分鐘，他還會記得",
+  gift: "禮物送出去了。善意會傳出去，謊言也會",
+  warn: "柯爾會記得，你在鐘響前提醒過他",
+  gate: "四人都同意了——去推開城門吧",
+};
+function onTutorialEvent(event){
+  const doneStep = tutorialEvent(state, event);
+  if (!doneStep) return;
+  save();
+  if (tutorialComplete(state) && !state.tutorial.celebrated) {
+    state.tutorial.celebrated = true; save();
+    audio.promise();
+    toast("引導完成——王國的記憶，現在交給你了", 4200);
+  } else if (TUT_DONE_TEXT[doneStep]) {
+    toast(TUT_DONE_TEXT[doneStep], 3400);
+  }
+  refreshHUD();
+}
+function renderTutorial(){
+  const box = $("tutorial");
+  const step = playing ? currentStep(state, {
+    touch: isTouch, carrying, elapsed: LOOP_SECONDS - timeLeft }) : null;
+  if (!step) { box.style.display = "none"; return; }
+  box.style.display = "flex";
+  box.innerHTML =
+    `<img src="assets/icon-${step.icon}.jpg" alt="">` +
+    `<div><div class="tutStep">引導 ${step.index} / ${step.total}</div>` +
+    `<div class="tutText">${step.text}</div></div>` +
+    `<button id="btnSkipTut">跳過</button>`;
+  $("btnSkipTut").onclick = () => {
+    skipTutorial(state); save(); audio.click();
+    toast("引導已跳過。王國的記憶，交給你自己探索", 3200);
+    refreshHUD();
+  };
+}
+/* 引導光標：金色光圈 + 浮動光暈，標出目前目標（用環境指路，不用箭頭 UI） */
+const tutMarker = new THREE.Group();
+const tutRing = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.82, 40),
+  new THREE.MeshBasicMaterial({ color: 0xf6d67c, transparent: true, opacity: 0.85,
+    side: THREE.DoubleSide, depthWrite: false }));
+tutRing.rotation.x = -Math.PI / 2; tutRing.position.y = 0.07;
+const tutGlow = makeGlow(0xffd98a, 2.3, 0.65); tutGlow.position.y = 1.7;
+tutMarker.add(tutRing, tutGlow); tutMarker.visible = false; scene.add(tutMarker);
+function updateTutorialMarker(){
+  const step = playing && !dialogOpen ? currentStep(state, {
+    touch: isTouch, carrying, elapsed: LOOP_SECONDS - timeLeft }) : null;
+  if (!step || !step.target) { tutMarker.visible = false; return; }
+  let tx = null, tz = null;
+  if (step.target === "nearestNpc") {
+    let best = Infinity;
+    for (const n of npcs) {
+      const d = player.position.distanceTo(n.mesh.position);
+      if (d < best) { best = d; tx = n.mesh.position.x; tz = n.mesh.position.z; }
+    }
+  } else if (step.target === "pickup") {
+    const p = pickups.find(p => !p.taken);
+    if (p) { tx = p.home.x; tz = p.home.z; }
+  } else if (step.target === "cole") {
+    const cole = npcs.find(n => n.def.id === "cole");
+    tx = cole.mesh.position.x; tz = cole.mesh.position.z;
+  } else if (step.target === "gate") { tx = 0; tz = -20.2; }
+  if (tx === null) { tutMarker.visible = false; return; }
+  tutMarker.visible = true;
+  tutMarker.position.set(tx, 0, tz);
+  const pulse = 1 + Math.sin(elapsed * 3.2) * 0.13;
+  tutRing.scale.setScalar(pulse);
+  tutGlow.position.y = 1.7 + Math.sin(elapsed * 2.4) * 0.22;
 }
 function refreshHUD(){
   $("timer").textContent = Math.ceil(timeLeft);
@@ -779,6 +872,8 @@ function refreshHUD(){
     carry.innerHTML = `<img src="assets/icon-${carrying}.jpg" alt="">` +
       (carrying === "apple" ? "攜帶中：一顆蘋果" : "攜帶中：一朵花");
   } else carry.style.display = "none";
+  if (gateReady(state)) onTutorialEvent("gateReady");
+  renderTutorial();
   for (const n of npcs) {
     const m = state.npcs[n.def.id];
     const hearts = "♥".repeat(Math.max(0, Math.min(3, Math.round(m.trust/2))));
@@ -855,6 +950,7 @@ function openDialog(npc){
   if (!doneThisLoop.has(id + ":meet")) {
     applyAction(state, id, "meet"); doneThisLoop.add(id + ":meet"); save();
   }
+  onTutorialEvent("talked");
   $("dialog").style.display = "block";
   $("dlgPortrait").src = `assets/portrait-${id}.jpg`;
   $("dlgPortrait").alt = npc.def.name;
@@ -907,7 +1003,8 @@ function renderDialog(text){
   if (id === "cole" && !doneThisLoop.has("cole:warn"))
     add("「鐘快響了，先摀住耳朵」", () => {
       doneThisLoop.add("cole:warn"); warnedThisLoop = true;
-      const note = applyAction(state, "cole", "warn"); save(); refreshHUD();
+      const note = applyAction(state, "cole", "warn"); save();
+      onTutorialEvent("warned"); refreshHUD();
       renderDialog("「……謝謝。真的謝謝。每次鐘響我都覺得世界要碎了，但你記得提醒我。」" +
         (note ? `\n（${note}）` : ""));
     });
@@ -929,7 +1026,7 @@ function renderDialog(text){
         const n2 = applyAction(state, id, "keepPromise");
         reply += "\n你兌現了承諾。" + (n2 ? `（${n2}）` : "");
       }
-      save(); refreshHUD();
+      save(); onTutorialEvent("gifted"); refreshHUD();
       renderDialog(reply + (note ? `\n（${note}）` : ""));
     }, false, carrying);
   }
@@ -1059,8 +1156,13 @@ function animate(){
       input.normalize();
       const sin = Math.sin(camYaw), cos = Math.cos(camYaw);
       const mx = input.x*cos + input.y*sin, mz = -input.x*sin + input.y*cos;
-      player.position.x += mx*speed*dt;
-      player.position.z += mz*speed*dt;
+      /* 碰撞解算（階段五）：房屋/攤位/道具/樹木/路燈/城牆都擋得住，沿牆滑動 */
+      const fromX = player.position.x, fromZ = player.position.z;
+      const out = moveWithCollision(fromX, fromZ, mx*speed*dt, mz*speed*dt,
+        PLAYER_RADIUS, colliders, { maxR: 20.2, minZ: -20.4 });
+      player.position.x = out.x; player.position.z = out.z;
+      movedDistance += Math.hypot(out.x - fromX, out.z - fromZ);
+      if (movedDistance > 3) onTutorialEvent("moved");
       const targetYaw = Math.atan2(mx, mz);
       let dy = targetYaw - player.rotation.y;
       while (dy > Math.PI) dy -= Math.PI*2;
@@ -1068,12 +1170,6 @@ function animate(){
       player.rotation.y += dy * Math.min(1, dt*12);
       moving = true;
     }
-    /* 邊界與噴泉碰撞 */
-    const pr = Math.hypot(player.position.x, player.position.z);
-    if (pr > 20.2){ player.position.x *= 20.2/pr; player.position.z *= 20.2/pr; }
-    player.position.z = Math.max(player.position.z, -20.4);
-    const fr = Math.hypot(player.position.x, player.position.z);
-    if (fr < 3.9 && fr > 0.001){ player.position.x *= 3.9/fr; player.position.z *= 3.9/fr; }
     animatePerson(player, moving, elapsed, speed, false, dt);
 
     /* 拾取 */
@@ -1163,6 +1259,7 @@ function animate(){
     camera.lookAt(player.position.x, player.position.y + 1.7, player.position.z);
   }
 
+  updateTutorialMarker();
   if (playing) refreshTimerOnly();
   renderer.render(scene, camera);
 }
@@ -1219,7 +1316,7 @@ $("btnAgain").onclick = () => { audio.ensure(); audio.startAmbient();
 };
 const forget = () => { audio.ensure(); audio.startAmbient();
   state = freshState(); save();
-  carrying = null; doneThisLoop.clear(); timeLeft = LOOP_SECONDS;
+  carrying = null; doneThisLoop.clear(); timeLeft = LOOP_SECONDS; movedDistance = 0;
   player.position.copy(PLAYER_START);
   for (const p of pickups){ p.taken = false; p.mesh.visible = true; }
   $("ending").style.display = "none"; $("title").style.display = "none";
@@ -1265,6 +1362,7 @@ syncSoundBtn();
 
 /* 除錯掛鉤（QA 用，不影響遊玩） */
 window.__OMK = { get state(){ return state; }, player, npcs, THREE, renderer, scene, camera,
+  colliders, moveWithCollision, PLAYER_RADIUS,
   start(){ $("btnStart").click(); },
   teleport(x, z){ player.position.set(x, 0, z); },
   setTime(s){ timeLeft = s; },
@@ -1306,6 +1404,34 @@ if (qa === "faces") {
     n.mesh.position.set(x, 0, 4); n.mesh.rotation.y = 0;
   });
   camPitch = 0.06; camDist = 6.2;
+}
+if (qa === "tutorial") {
+  // 引導截圖：強制重置引導進度（不動記憶），停在「說話」步看光標
+  state.tutorial = { done: { move: true }, skipped: false, celebrated: false };
+  $("btnStart").click();
+  player.position.set(0, 0, 9);
+  camYaw = 0.4; camPitch = 0.38;
+  refreshHUD();
+}
+if (qa === "collide") {
+  // 碰撞驗證：把玩家塞進巴托攤後木桶中心，解算後應被推出桶外；
+  // 再朝房屋直衝，確認停在牆面外。結果寫進 title 供無頭檢查。
+  $("btnStart").click();
+  const out1 = moveWithCollision(15.2, -7.6, 0, 0, PLAYER_RADIUS, colliders, { maxR: 20.2, minZ: -20.4 });
+  const barrelDist = Math.hypot(out1.x - 15.2, out1.z + 7.6);
+  // 沿巴托攤位（12.5,-5.5, ry=-0.9）的本地 -z 法線正面直衝攤面，
+  // 每步檢查是否穿透任何碰撞體；停下時離攤心應為 hd+半徑=1.25。
+  const ry = -0.9, nx = -Math.sin(ry), nz = -Math.cos(ry); // 本地 (0,-1) 的世界方向
+  let px = 12.5 - nx * 4, pz = -5.5 - nz * 4, penetrated = 0;
+  for (let i = 0; i < 60; i++) {
+    const o = moveWithCollision(px, pz, nx * 0.14, nz * 0.14, PLAYER_RADIUS, colliders, { maxR: 20.2, minZ: -20.4 });
+    px = o.x; pz = o.z;
+    if (colliders.some(c => penetration(px, pz, PLAYER_RADIUS, c))) penetrated++;
+  }
+  const stallDist = Math.hypot(px - 12.5, pz + 5.5);
+  player.position.set(px, 0, pz);
+  camYaw = 0.5; camPitch = 0.42;
+  document.title = `COLLIDE barrelDist=${barrelDist.toFixed(2)} stallDist=${stallDist.toFixed(2)} penetrated=${penetrated} colliders=${colliders.length}`;
 }
 if (qa === "perf") {
   $("btnStart").click();

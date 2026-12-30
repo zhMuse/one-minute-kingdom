@@ -1,4 +1,5 @@
 // 《一分鐘王國》NPC 記憶系統 — 純邏輯，無 DOM / Three.js 依賴，可單元測試。
+import { freshTutorial } from "./tutorial.js";
 export const KEY_NPCS = ["roland", "ada", "barto", "cole"];
 export const GOSSIP_ROUTES = { mira: ["ada"], tom: ["barto", "roland"] };
 
@@ -20,6 +21,7 @@ export function freshState() {
     stats: { gifts: 0, lies: 0, promises: 0, kept: 0, broken: 0, helps: 0, scares: 0, apologies: 0 },
     pendingGossip: [], // {from, to, kind} 下一輪生效
     chronicle: [], // {loop, kind, npc, from?} 王國記憶編年史（上限 40）
+    tutorial: freshTutorial(), // 新手引導進度（階段五）
   };
 }
 
@@ -36,6 +38,14 @@ export function migrateState(state) {
   state.pendingGossip = state.pendingGossip || [];
   state.chronicle = state.chronicle || [];
   state.loop = state.loop || 1;
+  if (!state.tutorial) {
+    // 階段五之前就存在的存檔：玩過多輪的老玩家不打擾，直接視為跳過引導。
+    state.tutorial = freshTutorial();
+    if (state.loop > 2) state.tutorial.skipped = true;
+  } else {
+    state.tutorial = Object.assign(freshTutorial(), state.tutorial);
+    state.tutorial.done = state.tutorial.done || {};
+  }
   state.version = 2;
   return state;
 }

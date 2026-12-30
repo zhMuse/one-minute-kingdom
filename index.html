@@ -56,6 +56,18 @@
   #chronicle .loopTag { color:#c9b896; font-size:11px; margin-right:6px; }
   #hint { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); z-index:10;
     padding:8px 18px; font-size:15px; display:none; pointer-events:none; white-space:nowrap; }
+  /* 新手引導卡（階段五）：一次一個目標，圖示+短句，可跳過 */
+  #tutorial { position:fixed; bottom:118px; left:50%; transform:translateX(-50%); z-index:11;
+    display:none; align-items:center; gap:11px; padding:9px 10px 9px 12px;
+    width:max-content; max-width:calc(100vw - 24px); pointer-events:none; }
+  #tutorial img { width:40px; height:40px; border-radius:50%; object-fit:cover; flex:none;
+    border:1px solid rgba(212,175,55,.85); }
+  #tutorial .tutText { font-size:15px; line-height:1.45; }
+  #tutorial .tutStep { font-size:11px; color:#c9b896; letter-spacing:.14em; }
+  #btnSkipTut { pointer-events:auto; flex:none; background:transparent; color:#c9b896;
+    border:1px solid rgba(201,184,150,.45); border-radius:999px; padding:5px 12px;
+    font-size:12px; cursor:pointer; font-family:inherit; }
+  #btnSkipTut:hover { color:#f3e9d2; border-color:rgba(212,175,55,.8); }
   #toast { position:fixed; bottom:76px; left:50%; transform:translateX(-50%); z-index:11;
     padding:8px 18px; font-size:14px; color:#f6d67c; display:none; pointer-events:none; white-space:nowrap; }
   #controlsHelp { position:fixed; bottom:12px; right:12px; z-index:9; font-size:12px;
@@ -128,6 +140,8 @@
     #objective .t{font-size:13px}
     .hudIcon{width:30px;height:30px} #loopInfo{font-size:11px}
     #tools{top:118px} #chronicle{top:172px}
+    #tutorial{bottom:158px;padding:7px 8px 7px 10px;gap:8px}
+    #tutorial img{width:32px;height:32px} #tutorial .tutText{font-size:13px}
     .castRow img{width:42px;height:42px} .card .gateArt{width:96px;height:96px}
   }
 </style>
@@ -149,6 +163,7 @@
   <button class="toolBtn" id="btnSound" title="音效開關"><img src="assets/icon-bell.jpg" alt="音效"></button>
 </div>
 <div id="chronicle" class="panel"></div>
+<div id="tutorial" class="panel"></div>
 <div id="hint" class="panel"></div>
 <div id="toast" class="panel"></div>
 <div id="controlsHelp">WASD 移動 · Shift 疾跑 · E 互動<br>拖曳滑鼠環繞鏡頭 · 滾輪縮放</div>

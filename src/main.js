@@ -1,11 +1,12 @@
 import * as THREE from "three";
-import { freshState, migrateState, applyAction, settleLoop, supportsGate, gateReady, titleFor, KEY_NPCS } from "./memory.js";
+import { freshState, migrateState, applyAction, settleLoop, supportsGate, gateReady, KEY_NPCS } from "./memory.js";
 import { scheduleAt, LOOP_EVENTS } from "./schedule.js";
 import { GameAudio } from "./audio.js";
 import { makePerson, animatePerson, setExpression } from "./character.js";
 import { expressionForMemory } from "./expression.js";
 import { circle as colCircle, box as colBox, moveWithCollision, penetration, PLAYER_RADIUS } from "./collision.js";
 import { currentStep, tutorialEvent, skipTutorial, tutorialComplete } from "./tutorial.js";
+import { endingFor, epilogueFor, recordEnding, ENDING_IDS } from "./endings.js";
 const audio = new GameAudio();
 
 /* ============ 存檔 ============ */
@@ -1068,13 +1069,26 @@ function resetLoop(){
 }
 
 function winGame(){
-  won = true; playing = false; state.won = true; save(); audio.gateBell();
+  won = true; playing = false; state.won = true; audio.gateBell();
   gateGlow.intensity = 60;
+  // 階段六：結局由整段行為與每位 NPC 的記憶判定（endings.js），
+  // 尾聲卡逐人引用他實際記得的具體事；結局收集跨存檔保留。
+  const ending = endingFor(state);
+  const isNew = recordEnding(state, ending.id);
+  save();
+  const names = Object.fromEntries(NPC_DEFS.map(d => [d.id, d.name]));
+  const epilogue = epilogueFor(state, names).map(e =>
+    `<div class="epiCard"><img src="assets/portrait-${e.id}.jpg" alt="${names[e.id]}">` +
+    `<div><b>${names[e.id]}</b><span>${defOf(e.id).role}</span><p>${e.text}</p></div></div>`).join("");
+  $("endingTitle").textContent = ending.title;
+  $("endingSub").textContent = ending.subtitle;
   $("endingText").innerHTML =
-    `四個人一起推開了城門，黃昏的光湧進廣場。<br>` +
-    `你用了 <b>${state.loop}</b> 個一分鐘。<br>` +
-    `王國的人們會這樣記得你：<b style="color:#f6d67c;font-size:20px">${titleFor(state)}</b><br>` +
-    `<span style="font-size:13px;color:#c9b896">送禮 ${state.stats.gifts} · 幫忙 ${state.stats.helps} · 守約 ${state.stats.kept} · 失約 ${state.stats.broken} · 說謊 ${state.stats.lies} · 恐嚇 ${state.stats.scares}</span>`;
+    ending.lines.map(l => `${l}<br>`).join("") +
+    `你用了 <b>${state.loop}</b> 個一分鐘。` +
+    (isNew ? ` <b style="color:#9fe8a9">新結局收集！</b>` : "") +
+    ` 結局收集 ${state.endingsSeen.length} / ${ENDING_IDS.length}<br>` +
+    `<span style="font-size:13px;color:#c9b896">送禮 ${state.stats.gifts} · 幫忙 ${state.stats.helps} · 守約 ${state.stats.kept} · 失約 ${state.stats.broken} · 說謊 ${state.stats.lies} · 恐嚇 ${state.stats.scares} · 道歉 ${state.stats.apologies}</span>`;
+  $("epilogue").innerHTML = epilogue;
   setTimeout(() => $("ending").style.display = "flex", 1400);
 }
 
@@ -1432,6 +1446,19 @@ if (qa === "collide") {
   player.position.set(px, 0, pz);
   camYaw = 0.5; camPitch = 0.42;
   document.title = `COLLIDE barrelDist=${barrelDist.toFixed(2)} stallDist=${stallDist.toFixed(2)} penetrated=${penetrated} colliders=${colliders.length}`;
+}
+if (qa && qa.startsWith("ending:")) {
+  // 結局截圖：灌入能觸發指定結局的合成記憶，直接開結局畫面（不寫存檔結局收集以外的狀態）
+  $("btnStart").click();
+  const kind = qa.slice(7);
+  const set = (id, trust, flags = {}) => { state.npcs[id].trust = trust; Object.assign(state.npcs[id].flags, { met: true }, flags); };
+  if (kind === "beloved") { KEY_NPCS.forEach(id => set(id, 5, { gotGift: true })); set("mira", 3, { gotGift: true }); set("tom", 3, { helped: true }); state.stats.gifts = 5; state.loop = 6; }
+  else if (kind === "fear") { KEY_NPCS.forEach(id => { set(id, 3, { scared: true }); state.npcs[id].fear = 3; }); set("mira", 0, {}); state.npcs.mira.fear = 2; set("tom", 1, { scared: true }); state.npcs.tom.fear = 3; state.stats.scares = 4; state.loop = 5; }
+  else if (kind === "redemption") { set("roland", 3, { caughtLie: true, apologized: true }); set("ada", 4, { gotGift: true }); set("barto", 3, { brokePromise: true, apologized: true }); set("cole", 4, { warned: true }); set("mira", 2, { gotGift: true }); set("tom", 2, { helped: true }); state.stats.apologies = 2; state.stats.lies = 1; state.stats.broken = 1; state.loop = 7; }
+  else { KEY_NPCS.forEach(id => set(id, 3, {})); set("mira", 1, {}); set("tom", 1, {}); state.loop = 5; }
+  winGame();
+  $("ending").style.display = "flex"; // QA 不等 1.4 秒延遲
+  document.title = `ENDING ${kind} -> ${endingFor(state).id}`;
 }
 if (qa === "perf") {
   $("btnStart").click();

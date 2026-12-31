@@ -22,6 +22,7 @@ export function freshState() {
     pendingGossip: [], // {from, to, kind} 下一輪生效
     chronicle: [], // {loop, kind, npc, from?} 王國記憶編年史（上限 40）
     tutorial: freshTutorial(), // 新手引導進度（階段五）
+    endingsSeen: [], // 已收集的結局 id（階段六，見 endings.js）
   };
 }
 
@@ -37,6 +38,7 @@ export function migrateState(state) {
   state.stats = Object.assign(fresh.stats, state.stats || {});
   state.pendingGossip = state.pendingGossip || [];
   state.chronicle = state.chronicle || [];
+  if (!Array.isArray(state.endingsSeen)) state.endingsSeen = [];
   state.loop = state.loop || 1;
   if (!state.tutorial) {
     // 階段五之前就存在的存檔：玩過多輪的老玩家不打擾，直接視為跳過引導。

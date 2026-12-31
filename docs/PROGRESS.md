@@ -191,3 +191,43 @@
 下一步（階段六候選）：
 - 更多事件與結局分支（稱號擴充、不同開門結局）
 - 效能再壓（合併角色靜態零件降 draw call）、真機驗證
+
+## 2027-01-01 夜 — 階段六：結局分支 + NPC 尾聲卡 + 結局收集
+查證（動手前）：
+- 結局應由累積的關係/行為軸決定、是整段行為的總結，而非最後選單；
+  少量完整主線結局 + 每位角色模組化尾聲卡：
+  http://andradepsa.github.io/dragonfly-game/articles/multiple-endings-modular-epilogue-ending-distribution-narrative-design/
+- NPC 反應要引用玩家做過的具體事，不是泛用台詞：
+  https://polylusion.com/blog/timesyncers-dev-consequences
+- 效能（今晚未做，留階段七）：draw call 先合併同材質靜態幾何
+  （mergeGeometries 需屬性一致、indexed 狀態一致）：
+  https://www.dogancanyildiz.com/en/blog/three-js-performance-draw-calls
+
+完成：
+- 結局系統（`src/endings.js` 純邏輯）：9 種結局——眾望所歸（四關鍵 trust≥4
+  +傳話者≥2+零謊零嚇）、遲來的歉意（道歉≥2 且真的傷過人，優先於騙子）、
+  以恐懼開門（恐嚇≥3 或全員 fear 總和≥8）、騙子國王、守約者、慷慨的陌生人、
+  三分鐘的奇蹟（loop≤3）、耐心的旅人（loop≥10）、一分鐘的旅人。
+  判定優先序：關係狀態 > 行為標籤 > 速度。
+- NPC 尾聲卡：結局畫面六張卡（頭像+身分），逐人引用他實際記得的事
+  （被騙/失約/被嚇/被提醒/守約/道歉/禮物/人情/聽說/信任/未曾謀面），
+  同一 flag 不同人不同寫法（恐懼與禮物各六版專屬文案）。
+- 結局收集：`state.endingsSeen` 跨存檔保留，結局畫面顯示收集進度與
+  「新結局收集！」；舊存檔遷移自動補欄位。QA 參數 `?qa=ending:<id>`。
+
+驗證：
+- 單元測試全過：新增 endings 25 條斷言（九結局觸發、優先序、尾聲引用、
+  收集去重、遷移），其餘 memory/schedule/expression/collision/tutorial 不變。
+- 無頭 Chromium 截圖：桌面眾望所歸/以恐懼開門、手機眾望所歸（單欄可捲動）。
+  截圖抓到尾聲卡同 flag 文案重複像複製貼上，已改專屬文案。
+- 效能實測（`?qa=perf`）：512 draw calls、約 114k 三角形——與階段五相同
+  （結局是 DOM，不增加 3D 負擔）。
+
+已知問題 / 未驗證：
+- 真機手機效能、觸控手感、音效聽感仍未驗證。
+- 結局門檻（尤其眾望所歸 trust≥4）未經真人遊玩平衡驗證，可能偏難或偏易。
+- 結局畫面在手機需捲動才看得到全部尾聲卡與按鈕（刻意取捨，資訊完整優先）。
+
+下一步（階段七候選）：
+- 效能再壓：合併角色/建築靜態零件降 draw call（512 → 目標 <300）
+- 更多事件（新拾取物/新傳話路線）、真機驗證

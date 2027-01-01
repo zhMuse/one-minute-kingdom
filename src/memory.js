@@ -1,5 +1,6 @@
 // 《一分鐘王國》NPC 記憶系統 — 純邏輯，無 DOM / Three.js 依賴，可單元測試。
 import { freshTutorial } from "./tutorial.js";
+import { freshStory, ensureStory } from "./story.js";
 export const KEY_NPCS = ["roland", "ada", "barto", "cole"];
 export const GOSSIP_ROUTES = { mira: ["ada"], tom: ["barto", "roland"] };
 
@@ -18,11 +19,12 @@ export function freshState() {
   for (const id of ["roland", "ada", "barto", "cole", "mira", "tom"]) npcs[id] = freshMemory();
   return {
     version: 2, loop: 1, won: false, npcs,
-    stats: { gifts: 0, lies: 0, promises: 0, kept: 0, broken: 0, helps: 0, scares: 0, apologies: 0 },
+    stats: { gifts: 0, lies: 0, promises: 0, kept: 0, broken: 0, helps: 0, scares: 0, apologies: 0, comforts: 0, provokes: 0, threats: 0, mediations: 0 },
     pendingGossip: [], // {from, to, kind} 下一輪生效
     chronicle: [], // {loop, kind, npc, from?} 王國記憶編年史（上限 40）
     tutorial: freshTutorial(), // 新手引導進度（階段五）
     endingsSeen: [], // 已收集的結局 id（階段六，見 endings.js）
+    story: freshStory(), // 劇情互動：知識/關係/支線結局（階段七，見 story.js）
   };
 }
 
@@ -39,6 +41,7 @@ export function migrateState(state) {
   state.pendingGossip = state.pendingGossip || [];
   state.chronicle = state.chronicle || [];
   if (!Array.isArray(state.endingsSeen)) state.endingsSeen = [];
+  ensureStory(state); // 階段七之前存檔補劇情欄位
   state.loop = state.loop || 1;
   if (!state.tutorial) {
     // 階段五之前就存在的存檔：玩過多輪的老玩家不打擾，直接視為跳過引導。

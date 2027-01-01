@@ -7,6 +7,7 @@ import { expressionForMemory } from "./expression.js";
 import { circle as colCircle, box as colBox, moveWithCollision, penetration, PLAYER_RADIUS } from "./collision.js";
 import { currentStep, tutorialEvent, skipTutorial, tutorialComplete } from "./tutorial.js";
 import { endingFor, epilogueFor, recordEnding, ENDING_IDS } from "./endings.js";
+import { THREADS, probe, chooseAttitude, crossOption, mediate, knowsSecret, threadOutcome, storyEventText } from "./story.js";
 const audio = new GameAudio();
 
 /* ============ 存檔 ============ */
@@ -109,6 +110,9 @@ function memoryLine(id) {
   if (m.flags.apologized) bits.push("記得你道過歉");
   if (m.heard?.kind) bits.push(`聽過你的好話×${m.heard.kind}`);
   if (m.heard?.cruel) bits.push(`聽過你的壞話×${m.heard.cruel}`);
+  if (knowsSecret(state, id)) bits.push("你知道他的秘密");
+  const outcome = threadOutcome(state, id);
+  if (outcome) bits.push({ comfort:"記得你安慰過他", provoke:"記得你挑撥過他", threaten:"記得你威脅過他" }[outcome]);
   if (KEY_NPCS.includes(id)) bits.push(supportsGate(state, id) ? "願意開門" : "尚未同意開門");
   return bits.length ? "記憶：" + bits.join(" · ") : "還不認識你";
 }
@@ -963,7 +967,7 @@ function closeDialog(){
   dialogOpen = false; dialogNpc = null;
   $("dialog").style.display = "none"; refreshHUD();
 }
-function renderDialog(text){
+function renderDialog(text, storyMode = null){
   const npc = dialogNpc, id = npc.def.id, m = state.npcs[id];
   $("dlgName").textContent = `${npc.def.name} · ${npc.def.role}`;
   $("dlgMemory").textContent = memoryLine(id);
@@ -985,6 +989,17 @@ function renderDialog(text){
       renderDialog(reply + (note ? `\n（${note}）` : ""));
     });
   };
+  if (storyMode === "attitude") {
+    for (const att of ["comfort", "provoke", "threaten"]) {
+      add(THREADS[id][att].label, () => {
+        const res = chooseAttitude(state, id, att); save(); refreshHUD();
+        ({ comfort: () => audio.gift(), provoke: () => audio.lie(), threaten: () => audio.scare() })[att]();
+        renderDialog(res ? res.text : "他已經記得你上次的態度了。");
+      }, false, att === "comfort" ? "heart" : null);
+    }
+    add("先不說這個", () => renderDialog("你把話吞了回去。他看著你，等你開口。"), true);
+    return;
+  }
   once("chat", "聊聊", {
     roland:"「城門需要我們四個都點頭。我、艾達、巴托、柯爾。少一個都不行。」",
     ada:"「米拉那孩子常來看我。她說的話，我都聽得進去。」",
@@ -1042,6 +1057,23 @@ function renderDialog(text){
     }, false, "heart");
   once("lie", npc.def.lieLabel, "他半信半疑地看著你……但點了點頭。\n（謊言會傳出去。下一分鐘，他可能就知道了。）");
   once("scare", "嚇唬他", "他退後了一步，眼神裡多了恐懼。\n（他會記得。別人也會聽說。）");
+  // 階段七劇情互動：追問秘密 → 態度三選一（鎖定）；知識解鎖跨 NPC 調解
+  if (!knowsSecret(state, id)) {
+    add(THREADS[id].probeLabel, () => {
+      const res = probe(state, id); save(); refreshHUD();
+      if (res.revealed) { audio.promise(); renderDialog(res.text, "attitude"); }
+      else { audio.click(); renderDialog(res.text); }
+    }, false, "scroll");
+  } else if (!threadOutcome(state, id)) {
+    add("提起他告訴你的秘密", () => renderDialog("他看著你。「……你還記得我說的。那你打算怎麼對我？」", "attitude"), false, "scroll");
+  }
+  const cross = crossOption(state, id);
+  if (cross) {
+    add(cross.label, () => {
+      const res = mediate(state, id); save(); refreshHUD(); audio.gift();
+      renderDialog(res ? res.text : "這件事已經說過了。");
+    }, false, "heart");
+  }
   add("離開", closeDialog, true);
 }
 
@@ -1154,8 +1186,8 @@ function animate(){
         firedEvents.add(ev.id);
         if (ev.id === "bellWarn") {
           bellWarned = true; audio.warnBell();
-          toast(warnedThisLoop ? "鐘聲將至——柯爾摀住了耳朵" : ev.text, 3000);
-        } else toast(ev.text, 2600);
+          toast(warnedThisLoop ? "鐘聲將至——柯爾摀住了耳朵" : storyEventText(state, ev.id, ev.text), 3400);
+        } else toast(storyEventText(state, ev.id, ev.text), 3400);
       }
     }
     if (timeLeft <= 0) resetLoop();
@@ -1355,6 +1387,11 @@ const CHRONICLE_TEXT = {
   heardKind: e => `${defOf(e.npc).name}聽${defOf(e.from)?.name || "人"}說了你的好`,
   heardCruel: e => `${defOf(e.npc).name}聽${defOf(e.from)?.name || "人"}說了你的可怕`,
   caughtLie: e => `${defOf(e.npc).name}知道你說謊了`,
+  secret: e => `${defOf(e.npc).name}把秘密告訴了你`,
+  comfort: e => `你安慰了${defOf(e.npc).name}`,
+  provoke: e => `你挑撥了${defOf(e.npc).name}`,
+  threatenSecret: e => `你用秘密威脅了${defOf(e.npc).name}`,
+  mediate: e => `你把${defOf(e.from)?.name || "某人"}的事告訴了${defOf(e.npc).name}`,
 };
 function renderChronicle(){
   const box = $("chronicle");
@@ -1390,6 +1427,19 @@ if (qa && qa.startsWith("dialog:")) {
   const n = npcs.find(x => x.def.id === qa.slice(7));
   if (n) { player.position.set(n.mesh.position.x, 0, n.mesh.position.z + 2); openDialog(n);
            camera.position.copy(dialogShot().pos); } // QA 直接跳到最終構圖（真實遊玩是平滑推近）
+}
+if (qa && qa.startsWith("story:")) {
+  $ ("btnStart").click();
+  const n = npcs.find(x => x.def.id === qa.slice(6));
+  if (n) { state.npcs[n.def.id].trust = 2; player.position.set(n.mesh.position.x, 0, n.mesh.position.z + 2);
+           openDialog(n); camera.position.copy(dialogShot().pos); }
+}
+if (qa && qa.startsWith("story2:")) {
+  $ ("btnStart").click();
+  const n = npcs.find(x => x.def.id === qa.slice(7));
+  if (n) { state.npcs[n.def.id].trust = 2; player.position.set(n.mesh.position.x, 0, n.mesh.position.z + 2);
+           openDialog(n); const res = probe(state, n.def.id); renderDialog(res.text, "attitude");
+           camera.position.copy(dialogShot().pos); }
 }
 if (qa === "gate") { $("btnStart").click(); player.position.set(0, 0, -18); }
 if (qa === "chronicle") { $("btnStart").click(); $("btnChronicle").click(); }
